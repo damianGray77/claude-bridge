@@ -1,0 +1,12 @@
+# Build output
+bin/
+obj/
+
+# Logs, databases and anything written at run time
+*.log
+*.db
+*.db-wal
+*.db-shm
+
+# Work-specific terms for the pre-push leak scan. Kept local on purpose.
+tools/leak-terms.local.txt
