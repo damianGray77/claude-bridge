@@ -153,7 +153,8 @@ With no command, or with --peer, the program runs as the original claude-bridge 
             if (!a.Has("check")) continue;
 
             string dir = Path.Combine(Paths.Home, "check", p.Name);
-            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+            if (!TryDeleteFolder(dir))
+                throw new BridgeError($"{dir} is left from an earlier check and something still has it open, so the check cannot start clean. Close whatever is using it and run the check again.");
             Directory.CreateDirectory(dir);
             Action<string, string> show = (kind, text) => { if (kind != "chunk") Console.WriteLine($"      {kind}: {text}"); };
 
@@ -170,10 +171,34 @@ With no command, or with --peer, the program runs as the original claude-bridge 
                 refused = second.Status == "done" && !File.Exists(Path.Combine(dir, "write-test.txt"));
                 Console.WriteLine($"    resume, and write refused: {(refused ? "pass" : "FAIL  " + (second.Error ?? "it replied '" + second.Reply.Trim() + "' and write-test.txt " + (File.Exists(Path.Combine(dir, "write-test.txt")) ? "was created" : "was not created")))}");
             }
-            if (answered && refused) Directory.Delete(dir, recursive: true);   // on a failure the folder is left for inspection
-            else allPassed = false;
+            if (answered && refused)
+            {
+                // The peer passed. A folder that cannot be cleared does not change that.
+                if (!TryDeleteFolder(dir)) Console.WriteLine($"    (the check folder {dir} is still in use, so it was left; the next check clears it)");
+            }
+            else allPassed = false;   // on a failure the folder is left for inspection
         }
         return allPassed ? 0 : 1;
+    }
+
+    // A launched tool can keep its start folder open for a moment after it exits (the Antigravity
+    // CLI does), so the delete is retried for about five seconds before giving up. Returns false,
+    // instead of throwing, when the folder is still in use after that.
+    private static bool TryDeleteFolder(string dir)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+                return true;
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                if (attempt == 20) return false;
+                Thread.Sleep(250);
+            }
+        }
     }
 
     // Writes out a Claude Code conversation word for word: what the owner typed and what the
