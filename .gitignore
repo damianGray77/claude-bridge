@@ -10,3 +10,6 @@ obj/
 
 # Work-specific terms for the pre-push leak scan. Kept local on purpose.
 tools/leak-terms.local.txt
+
+# Crash dumps that Git Bash tools leave behind
+*.stackdump

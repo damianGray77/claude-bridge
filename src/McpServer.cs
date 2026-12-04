@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -8,30 +7,28 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Win32.SafeHandles;
 
-// Native DLLs (kernel32, winsqlite3) load from System32 only, never from the app folder.
-[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-
 namespace ClaudeBridge;
 
-// A single stdio MCP server that does two jobs:
+// The original claude-bridge: a stdio MCP server that Claude Desktop (peer 'chat') and Claude
+// Code (peer 'code') each start for themselves. The program runs as this server whenever its
+// first argument is not one of the proposal-discussion commands (see Program.cs). It does two jobs:
 //   1. Scoped file access (read_file / write_file / list_dir / make_dir), every path
 //      validated against an explicit allowlist of root directories. The allowlist IS
 //      the security boundary: ".." traversal and symlink/junction escape are both blocked.
 //   2. A two-way message bridge (send_message / read_messages) between this process's
 //      "peer" identity and the other side, backed by the bridge_messages table in the
-//      claude_memory SQLite file (Windows' own winsqlite3.dll, no package).
+//      claude_memory SQLite file, which it shares with memdb.exe and the session hooks.
 //
 // Transport is newline-delimited JSON-RPC 2.0 over stdin/stdout (the MCP stdio transport).
 // stdout carries ONLY protocol messages; all diagnostics go to stderr.
-internal static class Program
+internal static class McpServer
 {
     // ----- configuration (set from argv) -----
     private static string Peer = "code";
     private static readonly List<string> Roots = new();           // canonical, symlink-resolved root paths
     private static bool FileTools = true;
-    private static string LogPath = @"C:\Projects\claude-bridge\bridge-writes.log";
-    private static string DbPath = @"C:\Users\you\.claude\claude_memory.db";
-    private const int BusyTimeoutMs = 30000;   // same as memdb: the file is shared with hooks and memdb
+    private static string LogPath = Path.Combine(Paths.Home, "bridge-writes.log");
+    private static string DbPath = Path.Combine(Paths.ClaudeHome, "claude_memory.db");
     private const long MaxReadBytes = 5L * 1024 * 1024;
 
     private static TextWriter Out = null!;   // stdout — protocol channel
@@ -46,7 +43,7 @@ internal static class Program
     private static readonly object OutLock = new();
     private static readonly object LogLock = new();
 
-    private static int Main(string[] args)
+    public static int Run(string[] args)
     {
         Err = new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)) { AutoFlush = true };
 
@@ -68,11 +65,10 @@ internal static class Program
         if (Peer != "code" && Peer != "chat")
             Err.WriteLine($"[claude-bridge] warning: unusual --peer '{Peer}' (expected 'code' or 'chat')");
 
-        if (rawRoots.Count == 0)
-        {
-            rawRoots.Add(@"C:\Users\you\.claude");
-            rawRoots.Add(@"C:\Projects");
-        }
+        // With no --root given, the file tools reach Claude's own folder and nothing else. Any
+        // other folder (a projects folder, say) has to be named with --root where the server is
+        // registered, because which folders exist is different on every machine.
+        if (rawRoots.Count == 0) rawRoots.Add(Paths.ClaudeHome);
         foreach (var r in rawRoots)
         {
             try
@@ -294,7 +290,7 @@ internal static class Program
         try
         {
             if (!FileTools && name is "read_file" or "write_file" or "list_dir" or "make_dir")
-                throw new ToolError("File tools are disabled for this peer.");
+                throw new BridgeError("File tools are disabled for this peer.");
 
             string text = name switch
             {
@@ -304,11 +300,11 @@ internal static class Program
                 "write_file" => ToolWriteFile(a),
                 "list_dir" => ToolListDir(a),
                 "make_dir" => ToolMakeDir(a),
-                _ => throw new ToolError($"Unknown tool: {name}"),
+                _ => throw new BridgeError($"Unknown tool: {name}"),
             };
             return ToolText(text, false);
         }
-        catch (ToolError te)
+        catch (BridgeError te)
         {
             return ToolText(te.Message, true);
         }
@@ -326,19 +322,19 @@ internal static class Program
 
     private static string ToolSendMessage(JsonElement a)
     {
-        string content = GetStr(a, "content") ?? throw new ToolError("content is required.");
-        if (content.Length == 0) throw new ToolError("content must not be empty.");
+        string content = GetStr(a, "content") ?? throw new BridgeError("content is required.");
+        if (content.Length == 0) throw new BridgeError("content must not be empty.");
         string to = (GetStr(a, "to") ?? OppositePeer()).Trim().ToLowerInvariant();
         if (to is "all") to = "any";
-        if (to is not ("code" or "chat" or "any")) throw new ToolError("'to' must be 'code', 'chat', or 'any'.");
+        if (to is not ("code" or "chat" or "any")) throw new BridgeError("'to' must be 'code', 'chat', or 'any'.");
         string? topic = GetStr(a, "topic");
 
         // created_at is bound, not defaulted: the column default calls now(), which only memdb registers.
-        long id = WithDb(db =>
+        long id = Db.With(DbPath, create: false, db =>
         {
-            DbRun(db, "INSERT INTO bridge_messages (sender, recipient, topic, content, created_at) VALUES (?, ?, ?, ?, ?);",
-                new object?[] { Peer, to, topic, content, LocalNow() });
-            return sqlite3_last_insert_rowid(db);
+            Db.Run(db, "INSERT INTO bridge_messages (sender, recipient, topic, content, created_at) VALUES (?, ?, ?, ?, ?);",
+                new object?[] { Peer, to, topic, content, Db.Now() });
+            return Db.LastId(db);
         });
         return $"Sent message #{id} from '{Peer}' to '{to}'" + (topic != null ? $" [topic: {topic}]" : "") + ".";
     }
@@ -365,21 +361,21 @@ internal static class Program
         var sb = new StringBuilder();
         var ids = new List<long>();
 
-        WithDb(db =>
+        Db.With(DbPath, create: false, db =>
         {
             // When consuming, read and mark in one write transaction so two processes for the
             // same peer (several Code sessions) cannot both pick up the same unread message.
-            if (consume) DbRun(db, "BEGIN IMMEDIATE;");
+            if (consume) Db.Run(db, "BEGIN IMMEDIATE;");
             try
             {
-                DbRun(db, sql.ToString(), prm.ToArray(), s =>
+                Db.Run(db, sql.ToString(), prm.ToArray(), s =>
                 {
-                    long id = sqlite3_column_int64(s, 0);
-                    string sender = ColText(s, 1) ?? "";
-                    string created = ColText(s, 2) ?? "";
-                    string readAt = ColText(s, 3) ?? "";
-                    string? msgTopic = ColText(s, 4) is { Length: > 0 } t ? t : null;
-                    string content = ColText(s, 5) ?? "";
+                    long id = Db.Long(s, 0);
+                    string sender = Db.Text(s, 1) ?? "";
+                    string created = Db.Text(s, 2) ?? "";
+                    string readAt = Db.Text(s, 3) ?? "";
+                    string? msgTopic = Db.Text(s, 4) is { Length: > 0 } t ? t : null;
+                    string content = Db.Text(s, 5) ?? "";
                     ids.Add(id);
 
                     sb.Append($"#{id}  from '{sender}'  at {created}");
@@ -389,13 +385,13 @@ internal static class Program
                 });
 
                 if (consume && ids.Count > 0)
-                    DbRun(db, $"UPDATE bridge_messages SET read_at = ? WHERE id IN ({string.Join(",", ids)});",
-                        new object?[] { LocalNow() });
-                if (consume) DbRun(db, "COMMIT;");
+                    Db.Run(db, $"UPDATE bridge_messages SET read_at = ? WHERE id IN ({string.Join(",", ids)});",
+                        new object?[] { Db.Now() });
+                if (consume) Db.Run(db, "COMMIT;");
             }
             catch
             {
-                if (consume) sqlite3_exec(db, "ROLLBACK;", IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                if (consume) Db.Exec(db, "ROLLBACK;");
                 throw;
             }
             return 0;
@@ -413,21 +409,21 @@ internal static class Program
 
     private static string ToolReadFile(JsonElement a)
     {
-        string requested = GetStr(a, "path") ?? throw new ToolError("path is required.");
+        string requested = GetStr(a, "path") ?? throw new BridgeError("path is required.");
         string real = ValidatePath(requested, mustExist: true);
-        if (Directory.Exists(real)) throw new ToolError("Path is a directory, not a file.");
+        if (Directory.Exists(real)) throw new BridgeError("Path is a directory, not a file.");
         var fi = new FileInfo(real);
         if (fi.Length > MaxReadBytes)
-            throw new ToolError($"File is too large to read ({fi.Length} bytes; limit {MaxReadBytes}).");
+            throw new BridgeError($"File is too large to read ({fi.Length} bytes; limit {MaxReadBytes}).");
         return File.ReadAllText(real, Encoding.UTF8);
     }
 
     private static string ToolWriteFile(JsonElement a)
     {
-        string requested = GetStr(a, "path") ?? throw new ToolError("path is required.");
-        string content = GetStr(a, "content") ?? throw new ToolError("content is required.");
+        string requested = GetStr(a, "path") ?? throw new BridgeError("path is required.");
+        string content = GetStr(a, "content") ?? throw new BridgeError("content is required.");
         string real = ValidatePath(requested, mustExist: false);
-        if (Directory.Exists(real)) throw new ToolError("Path is an existing directory.");
+        if (Directory.Exists(real)) throw new BridgeError("Path is an existing directory.");
 
         string? dir = Path.GetDirectoryName(real);
         if (dir != null && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
@@ -440,9 +436,9 @@ internal static class Program
 
     private static string ToolListDir(JsonElement a)
     {
-        string requested = GetStr(a, "path") ?? throw new ToolError("path is required.");
+        string requested = GetStr(a, "path") ?? throw new BridgeError("path is required.");
         string real = ValidatePath(requested, mustExist: true);
-        if (!Directory.Exists(real)) throw new ToolError("Path is not a directory.");
+        if (!Directory.Exists(real)) throw new BridgeError("Path is not a directory.");
 
         var dirs = Directory.GetDirectories(real).OrderBy(p => p, StringComparer.OrdinalIgnoreCase);
         var files = Directory.GetFiles(real).OrderBy(p => p, StringComparer.OrdinalIgnoreCase);
@@ -462,7 +458,7 @@ internal static class Program
 
     private static string ToolMakeDir(JsonElement a)
     {
-        string requested = GetStr(a, "path") ?? throw new ToolError("path is required.");
+        string requested = GetStr(a, "path") ?? throw new BridgeError("path is required.");
         string real = ValidatePath(requested, mustExist: false);
         Directory.CreateDirectory(real);
         LogEvent("MKDIR", real, "");
@@ -522,7 +518,7 @@ internal static class Program
             throw Deny(requested, $"resolves outside the allowlist ({realFull})");
 
         if (mustExist && !File.Exists(realFull) && !Directory.Exists(realFull))
-            throw new ToolError($"Path not found: {realFull}");
+            throw new BridgeError($"Path not found: {realFull}");
 
         return realFull;
     }
@@ -538,10 +534,10 @@ internal static class Program
         return false;
     }
 
-    private static ToolError Deny(string requested, string reason)
+    private static BridgeError Deny(string requested, string reason)
     {
         LogEvent("DENY", requested, reason);
-        return new ToolError($"Access denied: {reason}.");
+        return new BridgeError($"Access denied: {reason}.");
     }
 
     // ----- helpers -----
@@ -592,108 +588,6 @@ internal static class Program
         return def;
     }
 
-    // ----- message store: SQLite through Windows' own winsqlite3.dll (no package) -----
-    //
-    // The file is shared, in WAL mode, with memdb.exe and the session hooks. Each tool call
-    // opens its own short-lived connection, so nothing stays open or locked between calls.
-    // Text goes in and out as UTF-16 through bound parameters, so no escaping is needed.
-
-    private static string LocalNow() => DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
-
-    private static T WithDb<T>(Func<IntPtr, T> work)
-    {
-        // READWRITE without CREATE: a wrong --db path fails loudly instead of making an empty file.
-        int rc = sqlite3_open_v2(DbPath, out IntPtr db, SQLITE_OPEN_READWRITE, IntPtr.Zero);
-        try
-        {
-            if (rc != SQLITE_OK)
-                throw new ToolError($"database error: cannot open {DbPath}: " + (db != IntPtr.Zero ? DbError(db) : $"code {rc}"));
-            sqlite3_busy_timeout(db, BusyTimeoutMs);
-            DbRun(db, "PRAGMA foreign_keys = ON;");
-            return work(db);
-        }
-        finally
-        {
-            if (db != IntPtr.Zero) sqlite3_close_v2(db);
-        }
-    }
-
-    private static void DbRun(IntPtr db, string sql, object?[]? args = null, Action<IntPtr>? onRow = null)
-    {
-        if (sqlite3_prepare16_v2(db, sql, -1, out IntPtr stmt, IntPtr.Zero) != SQLITE_OK)
-            throw new ToolError("database error: " + DbError(db));
-        try
-        {
-            for (int i = 0; args != null && i < args.Length; i++)
-            {
-                int rc = args[i] switch
-                {
-                    null => sqlite3_bind_null(stmt, i + 1),
-                    long l => sqlite3_bind_int64(stmt, i + 1, l),
-                    int n => sqlite3_bind_int64(stmt, i + 1, n),
-                    string s => sqlite3_bind_text16(stmt, i + 1, s, s.Length * 2, SQLITE_TRANSIENT),
-                    _ => throw new ArgumentException($"unsupported parameter type {args[i]!.GetType().Name}"),
-                };
-                if (rc != SQLITE_OK) throw new ToolError("database error: " + DbError(db));
-            }
-
-            int step;
-            while ((step = sqlite3_step(stmt)) == SQLITE_ROW) onRow?.Invoke(stmt);
-            if (step != SQLITE_DONE) throw new ToolError("database error: " + DbError(db));
-        }
-        finally
-        {
-            sqlite3_finalize(stmt);
-        }
-    }
-
-    // text16 before bytes16, as SQLite requires; the explicit length keeps embedded NULs intact.
-    private static string? ColText(IntPtr stmt, int col)
-        => sqlite3_column_type(stmt, col) == SQLITE_NULL
-            ? null
-            : Marshal.PtrToStringUni(sqlite3_column_text16(stmt, col), sqlite3_column_bytes16(stmt, col) / 2);
-
-    private static string DbError(IntPtr db) => Marshal.PtrToStringUni(sqlite3_errmsg16(db)) ?? "unknown error";
-
-    private const string Sqlite = "winsqlite3.dll";   // ships with Windows 10+ in System32
-    private const int SQLITE_OK = 0, SQLITE_ROW = 100, SQLITE_DONE = 101, SQLITE_NULL = 5;
-    private const int SQLITE_OPEN_READWRITE = 0x00000002;
-    private static readonly IntPtr SQLITE_TRANSIENT = new(-1);   // SQLite copies the bound text
-
-    // winsqlite3 exports are __stdcall (WINAPI) on x86; the attribute is ignored on x64.
-    [DllImport(Sqlite, CallingConvention = CallingConvention.StdCall)]
-    private static extern int sqlite3_open_v2([MarshalAs(UnmanagedType.LPUTF8Str)] string filename, out IntPtr db, int flags, IntPtr vfs);
-    [DllImport(Sqlite, CallingConvention = CallingConvention.StdCall)]
-    private static extern int sqlite3_close_v2(IntPtr db);
-    [DllImport(Sqlite, CallingConvention = CallingConvention.StdCall)]
-    private static extern int sqlite3_busy_timeout(IntPtr db, int ms);
-    [DllImport(Sqlite, CallingConvention = CallingConvention.StdCall)]
-    private static extern int sqlite3_exec(IntPtr db, [MarshalAs(UnmanagedType.LPUTF8Str)] string sql, IntPtr callback, IntPtr arg, IntPtr errmsg);
-    [DllImport(Sqlite, CallingConvention = CallingConvention.StdCall)]
-    private static extern int sqlite3_prepare16_v2(IntPtr db, [MarshalAs(UnmanagedType.LPWStr)] string sql, int nByte, out IntPtr stmt, IntPtr tail);
-    [DllImport(Sqlite, CallingConvention = CallingConvention.StdCall)]
-    private static extern int sqlite3_bind_text16(IntPtr stmt, int index, [MarshalAs(UnmanagedType.LPWStr)] string value, int nBytes, IntPtr destructor);
-    [DllImport(Sqlite, CallingConvention = CallingConvention.StdCall)]
-    private static extern int sqlite3_bind_int64(IntPtr stmt, int index, long value);
-    [DllImport(Sqlite, CallingConvention = CallingConvention.StdCall)]
-    private static extern int sqlite3_bind_null(IntPtr stmt, int index);
-    [DllImport(Sqlite, CallingConvention = CallingConvention.StdCall)]
-    private static extern int sqlite3_step(IntPtr stmt);
-    [DllImport(Sqlite, CallingConvention = CallingConvention.StdCall)]
-    private static extern int sqlite3_finalize(IntPtr stmt);
-    [DllImport(Sqlite, CallingConvention = CallingConvention.StdCall)]
-    private static extern int sqlite3_column_type(IntPtr stmt, int col);
-    [DllImport(Sqlite, CallingConvention = CallingConvention.StdCall)]
-    private static extern long sqlite3_column_int64(IntPtr stmt, int col);
-    [DllImport(Sqlite, CallingConvention = CallingConvention.StdCall)]
-    private static extern IntPtr sqlite3_column_text16(IntPtr stmt, int col);
-    [DllImport(Sqlite, CallingConvention = CallingConvention.StdCall)]
-    private static extern int sqlite3_column_bytes16(IntPtr stmt, int col);
-    [DllImport(Sqlite, CallingConvention = CallingConvention.StdCall)]
-    private static extern long sqlite3_last_insert_rowid(IntPtr db);
-    [DllImport(Sqlite, CallingConvention = CallingConvention.StdCall)]
-    private static extern IntPtr sqlite3_errmsg16(IntPtr db);
-
     // ----- Win32: resolve a path to its true on-disk location, following all links -----
 
     private const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
@@ -729,10 +623,5 @@ internal static class Program
         if (p.StartsWith(@"\\?\UNC\", StringComparison.Ordinal)) return @"\\" + p.Substring(8);
         if (p.StartsWith(@"\\?\", StringComparison.Ordinal)) return p.Substring(4);
         return p;
-    }
-
-    private sealed class ToolError : Exception
-    {
-        public ToolError(string message) : base(message) { }
     }
 }

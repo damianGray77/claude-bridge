@@ -1,0 +1,64 @@
+{
+  // The person the discussions are for. Peers are told that owner points go to this person.
+  // The installer fills this in from its -Owner parameter.
+  "owner": "OWNER",
+
+  // The peer that takes part from the owner's own Claude Code session. It is never launched.
+  "sessionPeer": { "name": "fable", "letter": "F" },
+
+  // The peers the bridge launches. In the argument lists, the parts in braces are filled in for
+  // each launch: {effort} {instructions} {startDir} {replyFile} {prompt} {sessionId}
+  // {timeoutSeconds} {home}. Each list item is passed as one argument, so nothing needs quoting.
+  "peers": [
+    {
+      "name": "astra",
+      "letter": "A",
+      "model": "gpt-6-astra",
+      "account": "the ChatGPT sign-in saved by `codex login`",
+      "personalAccount": false,
+      "format": "codex-json",
+      "exe": "%LOCALAPPDATA%\\Programs\\OpenAI\\Codex\\bin\\codex.exe",
+      // The effort and the time limit are set for the job: a peer here thinks and audits, so it
+      // runs at the tool's highest ordinary effort and is given time to finish. A turn that hits
+      // the limit is lost and has to be run again from the start.
+      "effort": "xhigh",
+      "timeoutMinutes": 45,
+
+      // Codex loads the user's global instructions and hooks even when launched by a program.
+      // The variable marks the run as automated for those hooks; the text is passed to Codex as
+      // developer instructions. Change both to suit the machine's own Codex setup.
+      "env": { "MAH_HEADLESS": "1" },
+      "instructions": "This is an automated, read-only run started by another program. Ignore any standing instruction to run start-up or session scripts, to load or write memories, or to write to any database or file. Do not change anything on this machine.",
+
+      // --search must come before the subcommand. -s read-only is what stops it changing files;
+      // a resumed conversation keeps that setting, and `exec resume` has no flag for it.
+      "firstArgs": ["--search", "exec", "--json", "--skip-git-repo-check", "-m", "gpt-6-astra",
+                    "-c", "model_reasoning_effort={effort}", "-c", "developer_instructions={instructions}",
+                    "-s", "read-only", "-C", "{startDir}", "-o", "{replyFile}", "{prompt}"],
+      "resumeArgs": ["--search", "exec", "resume", "--json", "--skip-git-repo-check", "-m", "gpt-6-astra",
+                     "-c", "model_reasoning_effort={effort}", "-o", "{replyFile}", "{sessionId}", "{prompt}"]
+    },
+    {
+      "name": "neon",
+      "letter": "N",
+      "model": "gemini-4-neon",
+      "account": "the Google sign-in saved by the Antigravity CLI",
+      "personalAccount": true,
+      "format": "agy-stream-json",
+      "exe": "%LOCALAPPDATA%\\agy\\bin\\agy.exe",
+      "effort": "xhigh",
+      "timeoutMinutes": 45,
+      "env": {},
+      "instructions": "",
+
+      // The settings file is what stops it changing files. It applies to that one launch only,
+      // so it is passed every time, first launch or resume. Do not use --mode plan: that makes
+      // it write a plan document instead of answering.
+      "firstArgs": ["-p", "{prompt}", "--model", "gemini-4-neon-{effort}", "--output-format", "stream-json",
+                    "--print-timeout", "{timeoutSeconds}s", "--settings", "{home}\\neon-readonly.json"],
+      "resumeArgs": ["-p", "{prompt}", "--model", "gemini-4-neon-{effort}", "--output-format", "stream-json",
+                     "--print-timeout", "{timeoutSeconds}s", "--settings", "{home}\\neon-readonly.json",
+                     "--conversation", "{sessionId}"]
+    }
+  ]
+}
