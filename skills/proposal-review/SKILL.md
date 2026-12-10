@@ -1,6 +1,6 @@
 ---
 name: proposal-review
-description: Put a proposal, design or plan through a discussion between equal AI peers - you in this session, plus the other models the claude-bridge program launches (GPT Astra through Codex, Gemini Neon through the Antigravity CLI) - and come back with a final proposal and an account of what was agreed, what was decided by majority, and what is still open. Use when the user asks to have something reviewed, discussed, argued over or "run past" the other models, asks what Astra or Neon would say, or asks for a proposal to be built from a brainstorm and refined before they see it. Also runs as /proposal-review [what to discuss].
+description: Put a proposal, design or plan through a discussion between equal AI peers - you in this session, plus the other models the claude-bridge program launches (GPT Astra through Codex, Gemini Neon through the Antigravity CLI, and Claude Fable through Claude Code when it is turned on) - and come back with a final proposal and an account of what was agreed, what was decided by majority, and what is still open. Use when the user asks to have something reviewed, discussed, argued over or "run past" the other models, asks what Astra, Neon or Fable would say, or asks for a proposal to be built from a brainstorm and refined before they see it. Also runs as /proposal-review [what to discuss].
 argument-hint: [what to discuss]
 ---
 

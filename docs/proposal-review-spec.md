@@ -4,10 +4,13 @@ This is the design document for the proposal discussion in `claude-bridge`. It d
 program as it is built. Section 9 says where its rules came from and names the one proposed
 change that is not built.
 
-In the examples the peers are Fable (Claude, in the owner's Claude Code session), Astra (an
-OpenAI model reached through the Codex command-line tool) and Neon (a Google model reached
-through the Antigravity command-line tool, `agy`). "The owner" is the person the discussion
-is for.
+In the examples the peers are Claude (the owner's own Claude Code session, whatever model it
+runs), Astra (an OpenAI model reached through the Codex command-line tool) and Neon (a Google
+model reached through the Antigravity command-line tool, `agy`). The registry also has Fable,
+a Claude model launched through Claude Code as a peer of its own: a separate process and
+conversation, independent of the owner's session. It is turned off until the owner's plan
+includes the model, and takes part like Astra and Neon once it is turned on. "The owner" is
+the person the discussion is for.
 
 ## 1. What this is for
 
@@ -17,19 +20,19 @@ copy the reply back, and repeat. `claude-bridge` removes the owner from that loo
 
 The workflow:
 
-1. The owner brainstorms with Fable.
-2. The owner asks Fable for a proposal built from that conversation.
-3. Fable, Astra and Neon each write a proposal from the same conversation, without seeing
+1. The owner brainstorms with Claude.
+2. The owner asks Claude for a proposal built from that conversation.
+3. Claude, Astra and Neon each write a proposal from the same conversation, without seeing
    each other's.
 4. The three discuss in rounds, with arguments, checks and corrections, until the discussion
    stops moving.
-5. Fable writes the final proposal, the other two check that it says what was agreed, and
-   Fable reports to the owner what changed and what is still open.
+5. Claude writes the final proposal, the others check that it says what was agreed, and
+   Claude reports to the owner what changed and what is still open.
 6. The owner can watch the whole exchange as it happens.
 
 Two rules sit over all of it:
 
-- **No arbiter.** The peers are equal. Fable writes the final text, but a program counts the
+- **No arbiter.** The peers are equal. Claude writes the final text, but a program counts the
   votes and decides when the discussion is over. No peer does.
 - **It has to travel.** The same setup installs on another machine from a clone of the
   repository, with an installer and a Claude Code skill.
@@ -37,7 +40,7 @@ Two rules sit over all of it:
 ## 2. Terms
 
 - **Peer**: one of the participants. All have the same voice and the same one vote.
-- **Session peer** and **launched peers**: a difference in mechanics, not in rank. Fable is
+- **Session peer** and **launched peers**: a difference in mechanics, not in rank. Claude is
   already running in the owner's session and takes part from there. The others are not
   running anywhere, so the bridge launches them.
 - **Launch**: start a model's command-line tool with no window, give it one prompt, and
@@ -67,13 +70,13 @@ which one peer's text frames the discussion.
 
 **Independent start** (`--brainstorm FILE`). This is the normal way.
 
-1. Fable writes its own proposal and opens the thread with it and with the brainstorm. The
+1. Claude writes its own proposal and opens the thread with it and with the brainstorm. The
    brainstorm is taken from the session's own record by the `transcript` command, so no peer
-   summarises it. Fable's proposal is recorded at that moment, before any other peer is
+   summarises it. Claude's proposal is recorded at that moment, before any other peer is
    launched.
 2. **Proposals.** The bridge launches the other peers at the same time. Each reads the
    brainstorm and writes its own proposal. None is shown another peer's proposal. All the
-   proposals, Fable's included, are put in the thread folder together when the last one is in.
+   proposals, Claude's included, are put in the thread folder together when the last one is in.
 3. **Round 1.** All three read all three proposals and post. Each says where the proposals
    differ and raises points. One of each peer's points names the proposal that should be the
    starting text of the final proposal. The starting text gives the final proposal its order
@@ -93,8 +96,8 @@ order enforces this, not the peer's restraint. A step's posts are put in the thr
 where the peers are told to read, only when every peer's post for that step is in (section
 5.5).
 
-After each round the bridge counts the votes. When the discussion is over (section 4), Fable
-writes the final proposal, the other peers check it, and Fable reports and closes the thread.
+After each round the bridge counts the votes. When the discussion is over (section 4), Claude
+writes the final proposal, the other peers check it, and Claude reports and closes the thread.
 
 ## 4. What decides things
 
@@ -180,7 +183,7 @@ because nothing about it was disputed. A thread ended early is `stopped`.
 ### 5.1 The pieces
 
 Everything is one program, `claude-bridge.exe`. Given a command name as its first argument it
-is the discussion tool. Fable drives it through a Claude Code skill whose script runs its
+is the discussion tool. Claude drives it through a Claude Code skill whose script runs its
 commands. Two commands are long-lived:
 
 - **The round runner** (`run-round`), started in the background by `start-round`. It launches
@@ -227,6 +230,14 @@ Each launched peer has: a name, the letter used in its point ids, the model, a n
 account its tool is signed in with, a `personalAccount` mark, the output format its tool
 prints, the program path, a default effort, a time limit per turn, any environment variables,
 instructions text, and two argument lists: one for a first launch and one for a resume.
+Optionally it has `clearEnv`, prefixes of inherited environment variables to remove before
+its own are set, and `enabled` with `disabledReason`. A peer with `"enabled": false` stays
+in the registry but is not launched: `open` leaves it out by default and refuses it by name,
+giving the reason, and `peers` lists it as turned off.
+
+The session peer's name must differ from every launched peer's. A thread records its session
+peer's name when it opens and keeps it, so renaming the session peer in the registry does not
+change a thread already open.
 
 The shipped entries set each tool's highest ordinary effort, `xhigh`, and 45 minutes per
 turn. A peer here thinks and audits, so depth is worth more than speed, and a turn that hits
@@ -235,12 +246,16 @@ the effort for one thread. The session peer's effort is the setting of the sessi
 in, which the bridge cannot change.
 
 In the argument lists these parts are filled in for each launch: `{effort}`,
-`{instructions}`, `{startDir}`, `{replyFile}`, `{prompt}`, `{sessionId}`, `{timeoutSeconds}`
-and `{home}`. Each list item is passed to the tool as one argument, so nothing needs quoting.
+`{instructions}`, `{startDir}`, `{readDir}`, `{replyFile}`, `{prompt}`, `{sessionId}`,
+`{timeoutSeconds}` and `{home}`. `{startDir}` is the thread's project folder, or the thread
+folder when there is none; `{readDir}` is the thread folder, where the peer's instructions
+are. Each list item is passed to the tool as one argument, so nothing needs quoting.
 
-Two output formats are understood: `codex-json` (the Codex CLI's `exec --json`) and
-`agy-stream-json` (the Antigravity CLI's `--output-format stream-json`). Another model is a
-new registry entry if its tool prints one of these, and a small piece of new code otherwise.
+Three output formats are understood: `codex-json` (the Codex CLI's `exec --json`),
+`agy-stream-json` (the Antigravity CLI's `--output-format stream-json`) and
+`claude-stream-json` (Claude Code's `-p --output-format stream-json --verbose`). Another
+model is a new registry entry if its tool prints one of these, and a small piece of new code
+otherwise.
 
 What the shipped entries encode, each found by testing:
 
@@ -260,6 +275,21 @@ What the shipped entries encode, each found by testing:
   file, `neon-readonly.json`, that denies file writes and commands. The file applies to that
   one launch, so it is passed every time. Its "plan" mode is not used: it writes a plan
   document instead of answering.
+- Claude Code is launched with `--tools Read,Grep,Glob,WebSearch,WebFetch` (and the same
+  list in `--allowedTools`), so it has no tool that writes or runs anything; `--restricted`,
+  which ignores the user's settings files and confines reading to the start folder and the
+  `--add-dir` folder (`{readDir}`); `--safe-mode`, which turns off hooks, CLAUDE.md, skills
+  and MCP servers; and `--permission-mode dontAsk` with `--permission-prompts none`, so
+  anything that would need a person is refused. All of it applies to one launch, so it is
+  passed every time, resume included. The prompt must come straight after `-p`, because
+  `--tools`, `--allowedTools` and `--add-dir` take every value up to the next flag.
+- A Claude Code peer is started from inside the owner's Claude Code session, whose
+  variables (its session id, entry point and connection) it would otherwise inherit and take
+  for its own. Its `clearEnv` removes every inherited variable beginning `CLAUDE`,
+  `ANTHROPIC` or `MCP_`; it then uses its own saved sign-in.
+- A model the plan does not include still ends Claude Code's output with a result line, its
+  error flag set and the reason as its text ("Fable 5.2 requires usage credits ..."), and exit
+  code 1. That text is what the round reports as the peer's failure.
 - Codex's reply file is UTF-8 and is read as UTF-8.
 
 ### 5.4 What is stored
@@ -565,7 +595,7 @@ It calls no model and takes about a minute and a half.
 request and a refused write attempt each, in 55 seconds for all four turns. That proves the
 tools accept the setting. It says nothing about how long a real round takes at it.
 
-**One real discussion,** with Fable, Astra and Neon, on the question of how a discussion
+**One real discussion,** with the session peer (then named Fable), Astra and Neon, on the question of how a discussion
 should reach its result. It ran on the rules as they were before it, as an independent start
 at each model's lowest effort with a limit of three rounds.
 

@@ -64,7 +64,9 @@ internal static class Launcher
     // printed), fileBase.reply.txt (where the tool is told to put its final message, if it takes
     // such a flag) and fileBase.stderr.txt.
     // emit receives (kind, text) for each thing the tool reports while it works.
-    public static TurnResult RunTurn(PeerDef def, string effort, string? sessionId, string startDir, string prompt, string fileBase, Action<string, string> emit)
+    // readDir is the folder the prompt points into (the thread's folder). A tool that confines its
+    // file reads to named folders is given it as {readDir}, alongside {startDir}.
+    public static TurnResult RunTurn(PeerDef def, string effort, string? sessionId, string startDir, string readDir, string prompt, string fileBase, Action<string, string> emit)
     {
         var result = new TurnResult();
         string exe = Environment.ExpandEnvironmentVariables(def.Exe);
@@ -90,11 +92,14 @@ internal static class Launcher
                 .Replace("{effort}", effort)
                 .Replace("{instructions}", def.Instructions)
                 .Replace("{startDir}", startDir)
+                .Replace("{readDir}", readDir)
                 .Replace("{replyFile}", replyFile)
                 .Replace("{sessionId}", sessionId ?? "")
                 .Replace("{timeoutSeconds}", timeoutSeconds.ToString())
                 .Replace("{home}", Paths.Home)
                 .Replace("{prompt}", prompt));
+        foreach (string name in psi.Environment.Keys.Where(k => def.ClearEnv.Any(prefix => k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))).ToList())
+            psi.Environment.Remove(name);
         foreach (var pair in def.Env) psi.Environment[pair.Key] = pair.Value;
 
         Process process;
@@ -128,6 +133,7 @@ internal static class Launcher
                     using (doc)
                     {
                         if (def.Format == "codex-json") ReadCodex(doc.RootElement, result, emit);
+                        else if (def.Format == "claude-stream-json") ReadClaude(doc.RootElement, result, emit);
                         else ReadAgy(doc.RootElement, result, emit);
                     }
                 }
@@ -245,6 +251,57 @@ internal static class Launcher
                 {
                     emit("step", $"{tool} was refused or failed: {Short(Str(toolError, "message"))}");   // a refused write shows up here
                 }
+            }
+        }
+    }
+
+    // Claude Code, launched with `-p --output-format stream-json --verbose`: an init line, one line
+    // per whole assistant message (its text, or the tools it calls), one line per tool result, and
+    // a result line. A model the plan does not cover still ends in a result line, with is_error set
+    // and the reason as its text ("Fable 5.2 requires usage credits ..."), and exit code 1.
+    private static void ReadClaude(JsonElement e, TurnResult r, Action<string, string> emit)
+    {
+        string type = Str(e, "type");
+        if (type == "system" && Str(e, "subtype") == "init")
+        {
+            r.SessionId = Str(e, "session_id");
+        }
+        else if (type == "assistant" && e.TryGetProperty("message", out JsonElement message)
+            && message.TryGetProperty("content", out JsonElement blocks) && blocks.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement b in blocks.EnumerateArray())
+            {
+                string kind = Str(b, "type");
+                if (kind == "text" && Str(b, "text") is { Length: > 0 } text)
+                    emit("chunk", text.TrimEnd() + "\n");
+                else if (kind == "tool_use" && b.TryGetProperty("input", out JsonElement input))
+                {
+                    // The first text parameter is the one worth showing: the path, the query or the address.
+                    string what = input.ValueKind == JsonValueKind.Object
+                        && input.EnumerateObject().FirstOrDefault(p => p.Value.ValueKind == JsonValueKind.String) is { Value.ValueKind: JsonValueKind.String } first
+                        ? first.Value.GetString()! : "";
+                    emit("step", $"{Str(b, "name")}: {Short(what)}");
+                }
+            }
+        }
+        else if (type == "user" && e.TryGetProperty("message", out JsonElement reply)
+            && reply.TryGetProperty("content", out JsonElement results) && results.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement b in results.EnumerateArray())
+                if (Str(b, "type") == "tool_result" && b.TryGetProperty("is_error", out JsonElement failed) && failed.ValueKind == JsonValueKind.True)
+                    emit("step", "that tool was refused or failed: " + Short(b.TryGetProperty("content", out JsonElement c) && c.ValueKind == JsonValueKind.String ? c.GetString()! : ""));   // a refused write shows up here
+        }
+        else if (type == "result")
+        {
+            string text = Str(e, "result");
+            bool failed = e.TryGetProperty("is_error", out JsonElement isError) && isError.ValueKind == JsonValueKind.True;
+            if (!failed && Str(e, "subtype") == "success") r.Reply = text;
+            else r.Error = text.Length > 0 ? text : $"The turn ended with {Str(e, "subtype")}.";
+            if (e.TryGetProperty("usage", out JsonElement usage))
+            {
+                // Claude counts input read from its cache apart from new input. All of it was read.
+                r.InputTokens = Num(usage, "input_tokens") + Num(usage, "cache_creation_input_tokens") + Num(usage, "cache_read_input_tokens");
+                r.OutputTokens = Num(usage, "output_tokens");
             }
         }
     }

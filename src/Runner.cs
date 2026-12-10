@@ -46,7 +46,7 @@ internal static class Runner
                         {
                             "proposal" => Prompts.Proposal(reg, t, peers, p),
                             "post" => Prompts.Round(reg, t, peers, p, round, posts, ledger),
-                            _ => Prompts.Ratify(reg, t, round, ledger),
+                            _ => Prompts.Ratify(reg, t, peers, round, ledger),
                         };
                         Db.Run(db, "DELETE FROM posts WHERE thread_id = ? AND kind = ? AND round = ? AND peer = ?;", new object?[] { thread, kind, round, p.Name });
                         Db.Run(db, "INSERT INTO posts (thread_id, round, peer, kind, status, started_at) VALUES (?, ?, ?, ?, 'running', ?);",
@@ -78,7 +78,7 @@ internal static class Runner
                 {
                     // Every peer says the text matches, or the corrections have run out: either
                     // way the session peer now reports to the owner. Otherwise it corrects the text.
-                    bool matches = posts.Where(p => p.Peer != reg.SessionPeer.Name).All(p => p.Verdict == "matches");
+                    bool matches = posts.Where(p => p.Peer != Prompts.SessionPeerOf(peers)).All(p => p.Verdict == "matches");
                     Db.Run(db, "UPDATE threads SET phase = ? WHERE id = ?;", new object?[] { matches || round >= MaxFinals ? "ready" : "writing", thread });
                 }
                 Db.Run(db, "UPDATE threads SET runner_pid = NULL WHERE id = ?;", new object?[] { thread });
@@ -130,7 +130,7 @@ internal static class Runner
         // The instructions go in a file and the command line only points at it: a round's prompt
         // holds the other peers' whole posts, and Windows caps a command line at about 32,000 characters.
         File.WriteAllText(promptBase + ".prompt.md", promptText);
-        TurnResult r = Launcher.RunTurn(def, effort, me.SessionId, startDir,
+        TurnResult r = Launcher.RunTurn(def, effort, me.SessionId, startDir, Paths.Thread(t.Id),
             $"Read the file {promptBase}.prompt.md and follow the instructions in it exactly.", fileBase, emit);
 
         // A reply the bridge cannot read is asked for once more, blocks only. If the blocks are
@@ -144,7 +144,7 @@ internal static class Runner
             {
                 emit("info", "The bridge asked for the closing blocks again: " + string.Join(" ", problems));
                 File.WriteAllText(promptBase + ".followup.prompt.md", Prompts.FollowUp(kind, problems));
-                TurnResult again = Launcher.RunTurn(def, effort, r.SessionId, startDir,
+                TurnResult again = Launcher.RunTurn(def, effort, r.SessionId, startDir, Paths.Thread(t.Id),
                     $"Read the file {promptBase}.followup.prompt.md and follow the instructions in it exactly.", fileBase + ".followup", emit);
                 if (again.Status == "done") r.Reply = r.Reply.TrimEnd() + "\n\n" + again.Reply;
                 if (again.Status == "done") (r.InputTokens, r.OutputTokens) = (again.InputTokens, again.OutputTokens);

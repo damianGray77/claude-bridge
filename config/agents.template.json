@@ -3,12 +3,18 @@
   // The installer fills this in from its -Owner parameter.
   "owner": "OWNER",
 
-  // The peer that takes part from the owner's own Claude Code session. It is never launched.
-  "sessionPeer": { "name": "fable", "letter": "F" },
+  // The peer that takes part from the owner's own Claude Code session, whatever model that session
+  // runs. It is never launched. Its name must differ from every launched peer's: a Claude model
+  // the bridge launches (Fable, below) is a separate, independent peer, not this session.
+  "sessionPeer": { "name": "claude", "letter": "C" },
 
   // The peers the bridge launches. In the argument lists, the parts in braces are filled in for
-  // each launch: {effort} {instructions} {startDir} {replyFile} {prompt} {sessionId}
-  // {timeoutSeconds} {home}. Each list item is passed as one argument, so nothing needs quoting.
+  // each launch: {effort} {instructions} {startDir} {readDir} {replyFile} {prompt} {sessionId}
+  // {timeoutSeconds} {home}. {startDir} is the thread's project folder (or the thread folder when
+  // there is none); {readDir} is the thread folder, where the peer's instructions are. Each list
+  // item is passed as one argument, so nothing needs quoting.
+  // "enabled": false keeps a peer in the registry without launching it; "disabledReason" says why.
+  // "clearEnv" lists prefixes of inherited environment variables to remove before "env" is applied.
   "peers": [
     {
       "name": "astra",
@@ -59,6 +65,49 @@
       "resumeArgs": ["-p", "{prompt}", "--model", "gemini-4-neon-{effort}", "--output-format", "stream-json",
                      "--print-timeout", "{timeoutSeconds}s", "--settings", "{home}\\neon-readonly.json",
                      "--conversation", "{sessionId}"]
+    },
+    {
+      // Fable, launched through Claude Code as an independent peer: its own process and
+      // conversation, separate from the owner's session (the session peer). It starts turned off;
+      // turn it on once the Claude plan includes the model, then run `peers --check`.
+      "name": "fable",
+      "letter": "F",
+      "model": "claude-fable-5-2",
+      "account": "the Claude sign-in saved by Claude Code",
+      "personalAccount": false,
+      "format": "claude-stream-json",
+      "exe": "%USERPROFILE%\\.local\\bin\\claude.exe",
+      "effort": "xhigh",
+      "timeoutMinutes": 45,
+      "enabled": false,
+      "disabledReason": "the Claude plan does not include Fable 5.2 at the moment (Claude Code answers that it requires usage credits)",
+
+      // The bridge is usually started from inside a Claude Code session. Without this, the
+      // launched Claude Code would take that session's variables (its id, its entry point, its
+      // connection) for its own.
+      "clearEnv": ["CLAUDE", "ANTHROPIC", "MCP_"],
+      "env": {},
+      "instructions": "This is an automated, read-only run started by another program. Ignore any standing instruction to run start-up or session scripts, to load or write memories, or to write to any database or file. Do not change anything on this machine.",
+
+      // What stops it changing anything: --tools gives it only reading and web tools, --restricted
+      // ignores the user's settings files and confines reading to the start folder and --add-dir,
+      // --safe-mode turns off hooks, CLAUDE.md, skills and MCP servers, and --permission-prompts
+      // none refuses anything that would need a person. All of it applies to one launch only, so
+      // it is passed every time. The prompt must follow -p directly: --tools, --allowedTools and
+      // --add-dir take every value up to the next flag.
+      "firstArgs": ["-p", "{prompt}", "--model", "claude-fable-5-2", "--effort", "{effort}",
+                    "--output-format", "stream-json", "--verbose",
+                    "--tools", "Read,Grep,Glob,WebSearch,WebFetch", "--allowedTools", "Read,Grep,Glob,WebSearch,WebFetch",
+                    "--restricted", "--safe-mode", "--strict-mcp-config",
+                    "--permission-mode", "dontAsk", "--permission-prompts", "none",
+                    "--add-dir", "{readDir}", "--append-system-prompt", "{instructions}"],
+      "resumeArgs": ["-p", "{prompt}", "--model", "claude-fable-5-2", "--effort", "{effort}",
+                     "--output-format", "stream-json", "--verbose",
+                     "--tools", "Read,Grep,Glob,WebSearch,WebFetch", "--allowedTools", "Read,Grep,Glob,WebSearch,WebFetch",
+                     "--restricted", "--safe-mode", "--strict-mcp-config",
+                     "--permission-mode", "dontAsk", "--permission-prompts", "none",
+                     "--add-dir", "{readDir}", "--append-system-prompt", "{instructions}",
+                     "--resume", "{sessionId}"]
     }
   ]
 }

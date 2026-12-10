@@ -78,7 +78,7 @@ $listing | ForEach-Object { "   $_" }
 if ($listing -match 'NOT FOUND') {
     Write-Host ''
     Write-Host '   A program marked NOT FOUND is not installed, or is installed somewhere else.' -ForegroundColor Yellow
-    foreach ($tool in 'codex.exe', 'agy.exe') {
+    foreach ($tool in 'codex.exe', 'agy.exe', 'claude.exe') {
         $found = Get-Command $tool -ErrorAction SilentlyContinue
         if ($found) { Write-Host "   $tool is on your PATH at $($found.Source). Put that path in the peer's ""exe"" in agents.json." -ForegroundColor Yellow }
     }

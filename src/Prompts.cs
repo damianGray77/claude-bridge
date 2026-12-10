@@ -17,9 +17,13 @@ internal static class Prompts
         return names.Count == 1 ? names[0] : string.Join(", ", names.Take(names.Count - 1)) + " and " + names[^1];
     }
 
+    // The peer that takes part from the owner's session, as recorded when the thread opened. The
+    // registry's sessionPeer can be renamed later; a thread keeps the name it was opened with.
+    public static string SessionPeerOf(List<PeerRow> peers) => peers.First(p => !p.Launched).Name;
+
     public static string Rules(Registry reg, List<PeerRow> peers, PeerRow me)
     {
-        string l = me.Letter, owner = reg.Owner, session = Registry.Display(reg.SessionPeer.Name);
+        string l = me.Letter, owner = reg.Owner, session = Registry.Display(SessionPeerOf(peers));
         string x = peers.First(p => p.Name != me.Name).Letter;   // another peer's letter, for the example
         return $@"You are {Registry.Display(me.Name)}, one of {peers.Count} peers in a proposal discussion: {Roster(peers)}. Your letter is {l}.
 
@@ -78,7 +82,7 @@ End every post with these two blocks, in exactly this form, as the last thing in
     // it has seen anyone else's. This is what keeps the first draft from framing the discussion.
     public static string Proposal(Registry reg, ThreadRow t, List<PeerRow> peers, PeerRow me)
     {
-        string owner = reg.Owner, session = Registry.Display(reg.SessionPeer.Name);
+        string owner = reg.Owner, session = Registry.Display(SessionPeerOf(peers));
         return $@"You are {Registry.Display(me.Name)}, one of {peers.Count} peers: {Roster(peers)}.
 
 {owner} had a brainstorming conversation with {session}. All of it, word for word, is in this file:
@@ -102,7 +106,7 @@ Write a complete proposal: the problem, what you propose, how it works, what you
     // files and every earlier post, because it remembers nothing.
     public static string Round(Registry reg, ThreadRow t, List<PeerRow> peers, PeerRow me, int round, List<PostRow> posts, string ledger)
     {
-        string session = Registry.Display(reg.SessionPeer.Name), dir = Paths.Thread(t.Id);
+        string session = Registry.Display(SessionPeerOf(peers)), dir = Paths.Thread(t.Id);
         bool fresh = me.SessionId == null;
         var text = new StringBuilder();
 
@@ -152,9 +156,9 @@ No points exist yet, so your votes block will be empty.");
     // After the discussion: the session peer has written the final proposal, and the others check
     // that it says what was agreed. This is what keeps "one peer writes the final text" from
     // becoming "one peer decides what was agreed".
-    public static string Ratify(Registry reg, ThreadRow t, int final, string ledger)
+    public static string Ratify(Registry reg, ThreadRow t, List<PeerRow> peers, int final, string ledger)
     {
-        string session = Registry.Display(reg.SessionPeer.Name), dir = Paths.Thread(t.Id), owner = reg.Owner;
+        string session = Registry.Display(SessionPeerOf(peers)), dir = Paths.Thread(t.Id), owner = reg.Owner;
         // After an independent start no proposal has any standing of its own: the text has to be
         // earned point by point. A draft put up for review is itself what the owner asked about,
         // so there the draft stands wherever no accepted point changes it.

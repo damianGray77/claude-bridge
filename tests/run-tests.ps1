@@ -73,7 +73,7 @@ $peer = @'
 '@
 $astra = $peer.Replace('NAME', 'astra').Replace('LETTER', 'A').Replace('FORMAT', 'codex-json')
 $neon = $peer.Replace('NAME', 'neon').Replace('LETTER', 'N').Replace('FORMAT', 'agy-stream-json')
-Put $bridgeHome 'agents.json' "{ `"owner`": `"Damian`", `"sessionPeer`": { `"name`": `"fable`", `"letter`": `"F`" }, `"peers`": [`n$astra,`n$neon`n] }" | Out-Null
+Put $bridgeHome 'agents.json' "{ `"owner`": `"Damian`", `"sessionPeer`": { `"name`": `"claude`", `"letter`": `"C`" }, `"peers`": [`n$astra,`n$neon`n] }" | Out-Null
 
 # ---------------------------------------------------------------- 1. agreement
 
@@ -106,16 +106,16 @@ Check 'round 1 is counted and the discussion continues' ($out.Contains('Round 1 
 Check 'the reply keeps its dash (UTF-8 end to end)' $out.Contains('mostly right — two things') $out
 $out = Bridge start-round --thread $t
 Check 'round 2 is refused without the session peer''s post' ($exit -eq 1 -and $out.Contains('--post is required')) $out
-$bad = Put $d 'fable.bad.md' (Post 'I agree with most of it.' @() @('A-1: accept - checked', 'A-2: accept'))
+$bad = Put $d 'claude.bad.md' (Post 'I agree with most of it.' @() @('A-1: accept - checked', 'A-2: accept'))
 $out = Bridge start-round --thread $t --post $bad
 Check 'a post missing a vote and a reason is refused, saying what is missing' ($exit -eq 1 -and $out.Contains('There is no vote on N-1') -and $out.Contains('A-2: the vote has no reason')) $out
-$good = Put $d 'fable.round2.md' (Post 'I agree with all three.' @() @('A-1: accept - I read app.cs line 10', 'A-2: accept - cheap to add', 'N-1: accept - yes', 'N-2: accept - I would ship after the audit'))
+$good = Put $d 'claude.round2.md' (Post 'I agree with all three.' @() @('A-1: accept - I read app.cs line 10', 'A-2: accept - cheap to add', 'N-1: accept - yes', 'N-2: accept - I would ship after the audit'))
 Bridge start-round --thread $t --post $good | Out-Null
 $out = Bridge wait --thread $t
 Check 'the outcome is consensus after round 2, ended because every point was settled' $out.Contains('The discussion is over after round 2 (every point was settled). Outcome: consensus.') $out
 $status = Bridge status --thread $t
-Check 'a fact that every other peer checked and accepted is verified' ($status -match '(?s)Verified facts.*A-1 \[fact\].*Fable: accept - I read app.cs line 10.*Neon: accept') $status
-Check 'the owner point is listed for the owner, with a recommendation' ($status -match '(?s)For Damian to decide.*N-2 \[owner\].*Fable: accept - I would ship after the audit') $status
+Check 'a fact that every other peer checked and accepted is verified' ($status -match '(?s)Verified facts.*A-1 \[fact\].*Claude: accept - I read app.cs line 10.*Neon: accept') $status
+Check 'the owner point is listed for the owner, with a recommendation' ($status -match '(?s)For Damian to decide.*N-2 \[owner\].*Claude: accept - I would ship after the audit') $status
 $final = Put $d 'final.md' "# Final`n`nSettings in a file, with a schema, documented."
 Bridge submit-final --thread $t --final $final | Out-Null
 $out = Bridge wait --thread $t
@@ -127,27 +127,27 @@ Check 'the thread closes with its outcome and how it ended' $out.Contains('The t
 $calls = Get-Content (Join-Path $d 'calls.*.log')
 Check 'round 1 starts new conversations and round 2 resumes them' (($calls -contains 'astra round1 session=') -and ($calls -contains 'astra round2 session=fake-astra') -and ($calls -contains 'neon round2 session=fake-neon')) ($calls -join "`n")
 $out = Bridge watch --thread $t --no-follow
-Check 'the watcher shows the whole dialogue' ($out.Contains('================ round 2 ================') -and $out.Contains('Fable, round 2') -and $out.Contains('Accepted by every peer') -and $out.Contains('The thread is closed.')) $out
+Check 'the watcher shows the whole dialogue' ($out.Contains('================ round 2 ================') -and $out.Contains('Claude, round 2') -and $out.Contains('Accepted by every peer') -and $out.Contains('The thread is closed.')) $out
 Check 'the event feed is in the live folder, not the thread folder' ((Test-Path (InLive $t 'events.jsonl')) -and -not (Test-Path (InThread $t 'events.jsonl')))
-Check 'a finished round''s posts are in the thread folder, the session peer''s included' ((Test-Path (InThread $t 'rounds\2\fable.post.md')) -and (Test-Path (InThread $t 'rounds\2\astra.post.md')) -and -not (Test-Path (InLive $t 'rounds\2')))
+Check 'a finished round''s posts are in the thread folder, the session peer''s included' ((Test-Path (InThread $t 'rounds\2\claude.post.md')) -and (Test-Path (InThread $t 'rounds\2\astra.post.md')) -and -not (Test-Path (InLive $t 'rounds\2')))
 
 # ---------------------------------------------------------------- 2. lasting disagreement
 
 $d = Scenario 'disagreement' '2. Independent start, lasting disagreement: majority, disputed and unverified facts, replaced and withdrawn points'
-$draft = Put $d 'draft.md' "# Fable's proposal`n`nKeep settings in a file."
+$draft = Put $d 'draft.md' "# Claude's proposal`n`nKeep settings in a file."
 $brain = Put $d 'brainstorm.md' "# Conversation`n`n## Damian`n`nWhere should settings live?"
 Put $d 'astra.proposal.md' "# Astra's proposal`n`nA file." | Out-Null
 Put $d 'neon.proposal.md' "# Neon's proposal`n`nA database table." | Out-Null
 Put $d 'astra.round1.md' (Post 'Comparing the three.' @('A-1 [fact]: The settings file is read once at start; checked in app.cs line 10', 'A-2 [judgment]: Store settings in a file', 'A-3 [judgment]: Add a web dashboard', 'A-4 [fact]: The loader keeps the file for an hour; checked in loader.cs line 22')) | Out-Null
 Put $d 'neon.round1.md' "My view, and I forgot the votes block.`n`n``````points`nN-1 [judgment]: Use a database table for settings`n```````n" | Out-Null
 Put $d 'neon.round1.followup.md' "``````points`nN-1 [judgment]: Use a database table for settings`n```````n``````votes`n```````n" | Out-Null
-Put $d 'astra.round2.md' (Post 'Round 2.' @() @('F-1: accept - it is the most complete', 'N-1: accept - a table is queryable', 'A-3: withdraw')) | Out-Null
-Put $d 'neon.round2.md' (Post 'Round 2.' @() @('F-1: reject - mine covers migration and it does not', 'A-1: accept - I read line 10', 'A-2: accept - simple', 'A-3: accept - useful', 'A-4: abstain - I cannot open loader.cs')) | Out-Null
-Put $d 'astra.round3.md' (Post 'Round 3.' @() @('F-1: accept - still the most complete', 'N-1: accept - a table is queryable', 'F-2: accept - a checked file is better than a table')) | Out-Null
-Put $d 'neon.round3.md' (Post 'Round 3.' @() @('F-1: reject - migration is still missing', 'A-1: accept - I read line 10', 'F-2: accept - I can live with a checked file', 'A-4: abstain - I cannot open loader.cs')) | Out-Null
-Put $d 'astra.round4.md' (Post 'Round 4.' @() @('F-1: accept - still the most complete')) | Out-Null
-Put $d 'neon.round4.md' (Post 'Round 4.' @() @('F-1: reject - migration is still missing', 'A-1: accept - I read line 10', 'A-4: abstain - I cannot open loader.cs')) | Out-Null
-Put $d 'astra.ratify1.md' (Ratify 'mismatch' 'F-2 was accepted but section 2 still describes a table') | Out-Null
+Put $d 'astra.round2.md' (Post 'Round 2.' @() @('C-1: accept - it is the most complete', 'N-1: accept - a table is queryable', 'A-3: withdraw')) | Out-Null
+Put $d 'neon.round2.md' (Post 'Round 2.' @() @('C-1: reject - mine covers migration and it does not', 'A-1: accept - I read line 10', 'A-2: accept - simple', 'A-3: accept - useful', 'A-4: abstain - I cannot open loader.cs')) | Out-Null
+Put $d 'astra.round3.md' (Post 'Round 3.' @() @('C-1: accept - still the most complete', 'N-1: accept - a table is queryable', 'C-2: accept - a checked file is better than a table')) | Out-Null
+Put $d 'neon.round3.md' (Post 'Round 3.' @() @('C-1: reject - migration is still missing', 'A-1: accept - I read line 10', 'C-2: accept - I can live with a checked file', 'A-4: abstain - I cannot open loader.cs')) | Out-Null
+Put $d 'astra.round4.md' (Post 'Round 4.' @() @('C-1: accept - still the most complete')) | Out-Null
+Put $d 'neon.round4.md' (Post 'Round 4.' @() @('C-1: reject - migration is still missing', 'A-1: accept - I read line 10', 'A-4: abstain - I cannot open loader.cs')) | Out-Null
+Put $d 'astra.ratify1.md' (Ratify 'mismatch' 'C-2 was accepted but section 2 still describes a table') | Out-Null
 Put $d 'neon.ratify1.md' (Ratify 'matches') | Out-Null
 Put $d 'astra.ratify2.md' (Ratify 'matches') | Out-Null
 Put $d 'neon.ratify2.md' (Ratify 'matches') | Out-Null
@@ -158,33 +158,33 @@ Check 'a thread with a brainstorm starts by collecting proposals' $out.Contains(
 Check 'an independent start puts no draft where the other peers read' ((Test-Path (InThread $t 'brainstorm.md')) -and -not (Test-Path (InThread $t 'draft.md')) -and -not (Test-Path (InThread $t 'proposals')))
 Bridge start-round --thread $t | Out-Null
 $out = Bridge wait --thread $t
-Check 'the proposals come back and the session peer is asked for a round 1 post' ($out.Contains('A database table.') -and $out.Contains("write Fable's post for round 1")) $out
+Check 'the proposals come back and the session peer is asked for a round 1 post' ($out.Contains('A database table.') -and $out.Contains("write Claude's post for round 1")) $out
 $prompt = Get-Content (InThread $t 'proposals\astra.prompt.md') -Raw
 Check 'the proposal prompt points at the brainstorm and not at the draft' ($prompt.Contains('brainstorm.md') -and -not $prompt.Contains('draft.md')) $prompt
-$mine = InThread $t 'proposals\fable.post.md'
+$mine = InThread $t 'proposals\claude.post.md'
 Check 'the session peer''s proposal is put with the others once all of them are in' ((Test-Path $mine) -and (Get-Content $mine -Raw).Contains('Keep settings in a file.') -and (Test-Path (InThread $t 'proposals\neon.post.md')))
-$p = Put $d 'fable.round1.md' (Post 'Comparing the three.' @('F-1 [judgment]: Use Fable''s proposal as the starting text'))
+$p = Put $d 'claude.round1.md' (Post 'Comparing the three.' @('C-1 [judgment]: Use Claude''s proposal as the starting text'))
 Bridge start-round --thread $t --post $p | Out-Null
 $out = Bridge wait --thread $t
 Check 'a peer that left out a block is asked again, and its point is counted once' (($out -split 'N-1 \[judgment\] Use a database table').Count -eq 2 -and $out.Contains('Round 1 of at most 6 is counted')) $out
 $prompt = Get-Content (InThread $t 'rounds\1\astra.prompt.md') -Raw
 Check 'the round 1 prompt names every peer''s proposal and says the starting text gives order and explanations only' ($prompt.Contains($mine) -and $prompt.Contains('its order and its explanations, and nothing more') -and $prompt.Contains('will contain only what accepted points say')) $prompt
-$p = Put $d 'fable.round2.md' (Post 'Round 2.' @('F-2 [judgment]: Keep settings in a file with a schema check (replaces N-1)') @('A-1: reject - line 10 is inside the request handler, so it is read on every call', 'A-2: accept - simple', 'A-3: reject - out of scope', 'N-1: reject - a table cannot be corrected by hand', 'A-4: abstain - loader.cs is not in the folder I can read'))
+$p = Put $d 'claude.round2.md' (Post 'Round 2.' @('C-2 [judgment]: Keep settings in a file with a schema check (replaces N-1)') @('A-1: reject - line 10 is inside the request handler, so it is read on every call', 'A-2: accept - simple', 'A-3: reject - out of scope', 'N-1: reject - a table cannot be corrected by hand', 'A-4: abstain - loader.cs is not in the folder I can read'))
 Bridge start-round --thread $t --post $p | Out-Null
 Bridge wait --thread $t | Out-Null
-$p = Put $d 'fable.round3.md' (Post 'Round 3.' @() @('A-1: reject - line 10 is inside the request handler', 'N-1: reject - a table cannot be corrected by hand', 'A-4: abstain - loader.cs is not in the folder I can read'))
+$p = Put $d 'claude.round3.md' (Post 'Round 3.' @() @('A-1: reject - line 10 is inside the request handler', 'N-1: reject - a table cannot be corrected by hand', 'A-4: abstain - loader.cs is not in the folder I can read'))
 Bridge start-round --thread $t --post $p | Out-Null
 $out = Bridge wait --thread $t
-Check 'round 3 moved (first votes on F-2), so the discussion continues' $out.Contains('Round 3 of at most 6 is counted and the discussion continues') $out
-$p = Put $d 'fable.round4.md' (Post 'Round 4.' @() @('A-1: reject - line 10 is inside the request handler', 'A-4: abstain - loader.cs is not in the folder I can read'))
+Check 'round 3 moved (first votes on C-2), so the discussion continues' $out.Contains('Round 3 of at most 6 is counted and the discussion continues') $out
+$p = Put $d 'claude.round4.md' (Post 'Round 4.' @() @('A-1: reject - line 10 is inside the request handler', 'A-4: abstain - loader.cs is not in the folder I can read'))
 Bridge start-round --thread $t --post $p | Out-Null
 $out = Bridge wait --thread $t
 Check 'nothing moved in round 4, so it ends there, two rounds before the limit, and says so' $out.Contains('The discussion is over after round 4 (nothing moved in that round). Outcome: unresolved.') $out
 $status = Bridge status --thread $t
-Check 'A-2 and F-2 are accepted by every peer' ($status -match '(?s)Accepted by every peer.*A-2 \[judgment\].*F-2 \[judgment\].*Accepted by majority') $status
-Check 'F-1 is accepted by majority and the dissent is kept' ($status -match '(?s)Accepted by majority\s+F-1 \[judgment\].*Neon: reject - migration is still missing') $status
-Check 'a fact with a reject standing is disputed, not decided by majority' ($status -match '(?s)Disputed facts.*A-1 \[fact\].*Fable: reject.*Neon: accept') $status
-Check 'a fact that no other peer could check is unverified' ($status -match '(?s)Unverified facts.*A-4 \[fact\].*Fable: abstain.*Neon: abstain - I cannot open loader.cs') $status
+Check 'A-2 and C-2 are accepted by every peer' ($status -match '(?s)Accepted by every peer.*A-2 \[judgment\].*C-2 \[judgment\].*Accepted by majority') $status
+Check 'C-1 is accepted by majority and the dissent is kept' ($status -match '(?s)Accepted by majority\s+C-1 \[judgment\].*Neon: reject - migration is still missing') $status
+Check 'a fact with a reject standing is disputed, not decided by majority' ($status -match '(?s)Disputed facts.*A-1 \[fact\].*Claude: reject.*Neon: accept') $status
+Check 'a fact that no other peer could check is unverified' ($status -match '(?s)Unverified facts.*A-4 \[fact\].*Claude: abstain.*Neon: abstain - I cannot open loader.cs') $status
 Check 'N-1 is retired by the accepted point that replaces it' ($status -match '(?s)Replaced by a later point\s+N-1') $status
 Check 'A-3 is withdrawn by its author' ($status -match '(?s)Withdrawn by its author\s+A-3') $status
 $final = Put $d 'final.md' '# Final'
@@ -250,15 +250,15 @@ Bridge stop --thread $t | Out-Null
 # ---------------------------------------------------------------- 5. the round limit
 
 $d = Scenario 'limit' '5. Ends at the round limit: abstain, a partly checked fact, a challenged point, a point not reviewed, an unratified final'
-$draft = Put $d 'draft.md' "# Fable's proposal`n`nShip it plainly."
+$draft = Put $d 'draft.md' "# Claude's proposal`n`nShip it plainly."
 $brain = Put $d 'brainstorm.md' "# Conversation`n`n## Damian`n`nHow should this ship?"
 Put $d 'astra.proposal.md' ("#delay 12`n# Astra's proposal`n`nBehind a flag.") | Out-Null
 Put $d 'neon.proposal.md' "# Neon's proposal`n`nWith a guide." | Out-Null
 Put $d 'astra.round1.md' (Post 'Three points.' @('A-1 [fact]: The build takes 40 seconds; checked by running build.cmd twice', 'A-2 [judgment]: Ship behind a flag', 'A-3 [fact]: The cache is never cleared')) | Out-Null
 Put $d 'astra.round1.followup.md' (Post '' @('A-1 [fact]: The build takes 40 seconds; checked by running build.cmd twice', 'A-2 [judgment]: Ship behind a flag')) | Out-Null
 Put $d 'neon.round1.md' (Post 'One point.' @('N-1 [judgment]: Write a migration guide')) | Out-Null
-Put $d 'astra.round2.md' (Post 'Round 2.' @() @('F-1: accept - it is the clearest of the three', 'N-1: accept - people will need it')) | Out-Null
-Put $d 'neon.round2.md' (Post 'Round 2.' @() @('F-1: accept - fine by me', 'A-1: accept - I ran build.cmd and it took 41 seconds', 'A-2: reject - a flag adds a path nobody tests')) | Out-Null
+Put $d 'astra.round2.md' (Post 'Round 2.' @() @('C-1: accept - it is the clearest of the three', 'N-1: accept - people will need it')) | Out-Null
+Put $d 'neon.round2.md' (Post 'Round 2.' @() @('C-1: accept - fine by me', 'A-1: accept - I ran build.cmd and it took 41 seconds', 'A-2: reject - a flag adds a path nobody tests')) | Out-Null
 Put $d 'astra.round3.md' (Post 'Round 3.') | Out-Null
 Put $d 'neon.round3.md' (Post 'Round 3.' @() @('A-1: accept - 41 seconds again', 'A-2: reject - a flag adds a path nobody tests')) | Out-Null
 foreach ($n in 1..3) {
@@ -279,38 +279,38 @@ $published = @(Get-ChildItem (InThread $t 'proposals') -Filter '*.post.md')
 Check 'while a step is running, no peer''s text for it is in the thread folder' ($read.Contains('With a guide.') -and $read.Contains('(still working)') -and $published.Count -eq 0 -and (Test-Path (InLive $t 'proposals\neon.raw.jsonl'))) ($read + "`n" + ($published -join "`n"))
 Bridge wait --thread $t | Out-Null
 $published = @(Get-ChildItem (InThread $t 'proposals') -Filter '*.post.md' | ForEach-Object { $_.Name })
-Check 'when the step is complete, every peer''s text is put there at once' (($published -join ' ') -eq 'astra.post.md fable.post.md neon.post.md' -and -not (Test-Path (InLive $t 'proposals'))) ($published -join ' ')
+Check 'when the step is complete, every peer''s text is put there at once' (($published -join ' ') -eq 'astra.post.md claude.post.md neon.post.md' -and -not (Test-Path (InLive $t 'proposals'))) ($published -join ' ')
 
-$bad = Put $d 'fable.bad1.md' (Post 'Round 1.' @('F-1 [judgment]: Use Neon''s proposal as the starting text', 'F-2 [fact]: The installer needs admin rights'))
+$bad = Put $d 'claude.bad1.md' (Post 'Round 1.' @('C-1 [judgment]: Use Neon''s proposal as the starting text', 'C-2 [fact]: The installer needs admin rights'))
 $out = Bridge start-round --thread $t --post $bad
-Check 'a fact point that does not say what was checked is refused' ($exit -eq 1 -and $out.Contains('F-2: a fact point must say what you checked and where')) $out
-$p = Put $d 'fable.round1.md' (Post 'Round 1.' @('F-1 [judgment]: Use Neon''s proposal as the starting text'))
+Check 'a fact point that does not say what was checked is refused' ($exit -eq 1 -and $out.Contains('C-2: a fact point must say what you checked and where')) $out
+$p = Put $d 'claude.round1.md' (Post 'Round 1.' @('C-1 [judgment]: Use Neon''s proposal as the starting text'))
 Bridge start-round --thread $t --post $p | Out-Null
 $out = Bridge wait --thread $t
 $followup = InThread $t 'rounds\1\astra.followup.prompt.md'
 Check 'a launched peer is asked again for a fact point with no check, and the point is not counted without one' ((Test-Path $followup) -and (Get-Content $followup -Raw).Contains('A-3: a fact point must say what you checked and where') -and -not $out.Contains('A-3 [fact] The cache') -and $out.Contains('A-1 [fact] The build')) $out
 
-$bad = Put $d 'fable.bad2.md' (Post 'Round 2.' @() @('F-1: reject - I changed my mind', 'A-1: abstain - I cannot run build.cmd from this session', 'A-2: accept - a flag is cheap', 'N-1: accept - people will need it'))
+$bad = Put $d 'claude.bad2.md' (Post 'Round 2.' @() @('C-1: reject - I changed my mind', 'A-1: abstain - I cannot run build.cmd from this session', 'A-2: accept - a flag is cheap', 'N-1: accept - people will need it'))
 $out = Bridge start-round --thread $t --post $bad
-Check 'a peer cannot vote against its own point; it withdraws it' ($exit -eq 1 -and $out.Contains('F-1 is your own point. To drop it, vote withdraw.')) $out
-$bad = Put $d 'fable.bad3.md' (Post 'Round 2.' @() @('A-1: abstain', 'A-2: accept - a flag is cheap', 'N-1: accept - people will need it'))
+Check 'a peer cannot vote against its own point; it withdraws it' ($exit -eq 1 -and $out.Contains('C-1 is your own point. To drop it, vote withdraw.')) $out
+$bad = Put $d 'claude.bad3.md' (Post 'Round 2.' @() @('A-1: abstain', 'A-2: accept - a flag is cheap', 'N-1: accept - people will need it'))
 $out = Bridge start-round --thread $t --post $bad
 Check 'an abstain needs its reason like any other vote' ($exit -eq 1 -and $out.Contains('A-1: the vote has no reason') -and $out.Contains('an abstain must say why you cannot check it')) $out
-$p = Put $d 'fable.round2.md' (Post 'Round 2.' @() @('A-1: abstain - I cannot run build.cmd from this session', 'A-2: accept - a flag is cheap', 'N-1: accept - people will need it'))
+$p = Put $d 'claude.round2.md' (Post 'Round 2.' @() @('A-1: abstain - I cannot run build.cmd from this session', 'A-2: accept - a flag is cheap', 'N-1: accept - people will need it'))
 Bridge start-round --thread $t --post $p | Out-Null
 $out = Bridge wait --thread $t
 Check 'round 2 is counted and the discussion continues' $out.Contains('Round 2 of at most 3 is counted and the discussion continues') $out
 $status = Bridge status --thread $t
-Check 'an abstain is not an accept: the fact stays open, and is not verified' ($status -match '(?s)^.*\nOpen\n\s+A-1 \[fact\].*Fable: abstain - I cannot run build.cmd.*Neon: accept' -and -not $status.Contains('Verified facts')) $status
+Check 'an abstain is not an accept: the fact stays open, and is not verified' ($status -match '(?s)^.*\nOpen\n\s+A-1 \[fact\].*Claude: abstain - I cannot run build.cmd.*Neon: accept' -and -not $status.Contains('Verified facts')) $status
 
-$p = Put $d 'fable.round3.md' (Post 'Round 3.' @('F-2 [judgment]: Put the migration notes in the changelog instead of a separate guide (replaces N-1)') @('A-1: abstain - I still cannot run build.cmd', 'A-2: accept - a flag is cheap'))
+$p = Put $d 'claude.round3.md' (Post 'Round 3.' @('C-2 [judgment]: Put the migration notes in the changelog instead of a separate guide (replaces N-1)') @('A-1: abstain - I still cannot run build.cmd', 'A-2: accept - a flag is cheap'))
 Bridge start-round --thread $t --post $p | Out-Null
 $out = Bridge wait --thread $t
 Check 'the round limit ends it while positions are still moving, and says so' $out.Contains('The discussion is over after round 3 (the round limit was reached with positions still moving). Outcome: majority.') $out
 $status = Bridge status --thread $t
-Check 'a fact one peer checked and another could not is partly checked, with both positions shown' ($status -match '(?s)Partly checked facts.*A-1 \[fact\].*Fable: abstain - I still cannot run build.cmd.*Neon: accept - 41 seconds again') $status
-Check 'a point raised in the last round is reported as not reviewed, and does not make the outcome unresolved' ($status -match '(?s)Raised in the last round, not reviewed.*F-2 \[judgment\]' -and $status.Contains('Outcome: majority.')) $status
-Check 'an accepted point with an unsettled replacement is flagged as challenged, and still stands' ($status -match '(?s)Accepted by every peer.*N-1 \[judgment\][^\n]*\n\s+CHALLENGED by F-2, which is not settled' -and -not $status.Contains('Replaced by a later point')) $status
+Check 'a fact one peer checked and another could not is partly checked, with both positions shown' ($status -match '(?s)Partly checked facts.*A-1 \[fact\].*Claude: abstain - I still cannot run build.cmd.*Neon: accept - 41 seconds again') $status
+Check 'a point raised in the last round is reported as not reviewed, and does not make the outcome unresolved' ($status -match '(?s)Raised in the last round, not reviewed.*C-2 \[judgment\]' -and $status.Contains('Outcome: majority.')) $status
+Check 'an accepted point with an unsettled replacement is flagged as challenged, and still stands' ($status -match '(?s)Accepted by every peer.*N-1 \[judgment\][^\n]*\n\s+CHALLENGED by C-2, which is not settled' -and -not $status.Contains('Replaced by a later point')) $status
 Check 'the majority counts all the peers, so one accept and the author carry A-2' ($status -match '(?s)Accepted by majority\s+A-2 \[judgment\].*Neon: reject - a flag adds a path nobody tests') $status
 
 $final = Put $d 'final.md' '# Final'
@@ -323,6 +323,55 @@ $out = Bridge submit-final --thread $t --final $final
 Check 'no fourth version is taken' ($exit -eq 1 -and $out.Contains('UNRATIFIED')) $out
 $out = Bridge close --thread $t --summary $final
 Check 'the closed thread still says it is unratified' $out.Contains('The thread is closed. Outcome: majority (the round limit was reached with positions still moving). Final proposal 3 is unratified.') $out
+
+# ---------------------------------------------------------------- 6. a launched Claude Code peer, and a peer turned off
+
+$d = Scenario 'claude' '6. A launched Claude Code peer apart from the session, and a peer turned off'
+# The bridge is normally run from inside a Claude Code session. These stand for that session's
+# variables, which a launched Claude Code must not receive.
+$env:CLAUDE_BRIDGE_TEST_SESSION = 'the session that runs the tests'
+$env:ANTHROPIC_BRIDGE_TEST = 'the session that runs the tests'
+$fable = $peer.Replace('NAME', 'fable').Replace('LETTER', 'F').Replace('FORMAT', 'claude-stream-json').Replace('"effort": "low",', '"effort": "low", "clearEnv": ["CLAUDE", "ANTHROPIC"],')
+$lumen = $peer.Replace('NAME', 'lumen').Replace('LETTER', 'L').Replace('FORMAT', 'claude-stream-json').Replace('"effort": "low",', '"effort": "low", "enabled": false, "disabledReason": "the plan does not include it",')
+$registry = "{ `"owner`": `"Damian`", `"sessionPeer`": { `"name`": `"SESSION`", `"letter`": `"C`" }, `"peers`": [`n$astra,`n$neon,`n$fable,`n$lumen`n] }"
+
+Put $bridgeHome 'agents.json' $registry.Replace('SESSION', 'fable') | Out-Null
+$out = Bridge peers
+Check 'a session peer with the name of a launched peer is refused' ($exit -eq 1 -and $out.Contains('two peers share a name')) $out
+Put $bridgeHome 'agents.json' $registry.Replace('SESSION', 'claude') | Out-Null
+$out = Bridge peers
+Check 'peers lists a peer that is turned off, and why' ($exit -eq 0 -and $out.Contains('lumen (L)') -and $out.Contains('TURNED OFF: the plan does not include it')) $out
+
+$draft = Put $d 'draft.md' '# Draft'
+$out = Bridge open --title 'Off by name' --draft $draft --single-draft --project $d --peers lumen
+Check 'a peer that is turned off cannot be asked for by name' ($exit -eq 1 -and $out.Contains('Lumen is turned off') -and $out.Contains('the plan does not include it')) $out
+$out = Bridge open --title 'Default peers' --draft $draft --single-draft --project $d
+Check 'by default every peer that is turned on takes part, and the one turned off does not' ($out.Contains('Peers: Claude (this session), Astra, Neon, Fable') -and -not $out.Contains('Lumen')) $out
+Bridge stop --thread (ThreadId $out) | Out-Null
+
+Put $d 'fable.round1.md' (Post 'Short and clear.' @('F-1 [judgment]: Keep the draft to one page')) | Out-Null
+Put $d 'fable.round2.md' (Post 'Nothing to add.') | Out-Null
+$t = ThreadId (Bridge open --title 'Claude Code peer' --draft $draft --single-draft --project $d --peers fable)
+Bridge start-round --thread $t | Out-Null
+$out = Bridge wait --thread $t
+Check 'the Claude Code peer''s reply is read and counted, so it did not receive the session''s variables' ($out.Contains('Round 1 of at most 4 is counted') -and $out.Contains('F-1 [judgment] Keep the draft to one page')) $out
+Check 'its tool output is kept like any launched peer''s' (Test-Path (InThread $t 'rounds\1\fable.raw.jsonl'))
+$p = Put $d 'claude.round2.md' (Post 'Agreed.' @() @('F-1: accept - one page is enough'))
+Bridge start-round --thread $t --post $p | Out-Null
+$out = Bridge wait --thread $t
+Check 'round 2 settles the point' $out.Contains('The discussion is over after round 2 (every point was settled). Outcome: consensus.') $out
+$calls = Get-Content (Join-Path $d 'calls.fable.log')
+Check 'round 1 starts its conversation and round 2 resumes it by the id it reported' (($calls -contains 'fable round1 session=') -and ($calls -contains 'fable round2 session=fake-fable')) ($calls -join "`n")
+Bridge stop --thread $t | Out-Null
+
+$d2 = Scenario 'claude-unavailable' '6b. A Claude Code peer whose model the plan does not include'
+$draft2 = Put $d2 'draft.md' '# Draft'
+$t = ThreadId (Bridge open --title 'Not on the plan' --draft $draft2 --single-draft --project $d2 --peers fable)
+Bridge start-round --thread $t | Out-Null
+$out = Bridge wait --thread $t
+Check 'the tool''s own reason is reported and nothing is counted' ($out.Contains('Round 1 is incomplete (Fable failed: Stand-in requires usage credits.') -and $out.Contains('No points have been raised yet')) $out
+Bridge stop --thread $t | Out-Null
+Remove-Item env:CLAUDE_BRIDGE_TEST_SESSION, env:ANTHROPIC_BRIDGE_TEST
 
 # ---------------------------------------------------------------- done
 

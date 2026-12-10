@@ -14,7 +14,7 @@ internal sealed class PeerDef
     public string Model { get; set; } = "";            // shown by `peers`; the launch arguments carry the real model name
     public string Account { get; set; } = "";          // which sign-in it runs under, for the person reading `peers`
     public bool PersonalAccount { get; set; }          // true = ask before sending it client or company work
-    public string Format { get; set; } = "";           // what its tool prints: codex-json | agy-stream-json
+    public string Format { get; set; } = "";           // what its tool prints: codex-json | agy-stream-json | claude-stream-json
     public string Exe { get; set; } = "";              // full path; %NAME% environment variables are expanded
     public string Effort { get; set; } = "";
     public int TimeoutMinutes { get; set; } = 20;      // per turn
@@ -22,6 +22,14 @@ internal sealed class PeerDef
     public string[] FirstArgs { get; set; } = Array.Empty<string>();    // a first launch
     public string[] ResumeArgs { get; set; } = Array.Empty<string>();   // continuing its own conversation
     public Dictionary<string, string> Env { get; set; } = new();
+    // Inherited environment variables to remove before Env is applied, by name prefix. The bridge is
+    // usually run from inside a Claude Code session, and a Claude Code peer must not take that
+    // session's variables for its own.
+    public string[] ClearEnv { get; set; } = Array.Empty<string>();
+    // A peer that is turned off stays in the registry but is never launched, by default or by name.
+    // DisabledReason says why, for the person reading `peers` or the refusal.
+    public bool Enabled { get; set; } = true;
+    public string DisabledReason { get; set; } = "";
 }
 
 internal sealed class SessionPeerDef
@@ -35,7 +43,7 @@ internal sealed class SessionPeerDef
 // The installer writes it once from config\agents.template.json and never overwrites it.
 internal sealed class Registry
 {
-    public static readonly string[] Formats = { "codex-json", "agy-stream-json" };
+    public static readonly string[] Formats = { "codex-json", "agy-stream-json", "claude-stream-json" };
 
     public string Owner { get; set; } = "";                         // the person the discussion is for
     public SessionPeerDef SessionPeer { get; set; } = new();        // the peer that takes part from the owner's own session
@@ -76,6 +84,8 @@ internal sealed class Registry
         }
         var letters = reg.Peers.Select(p => p.Letter).Append(reg.SessionPeer.Letter).Select(l => l.ToUpperInvariant()).ToList();
         if (letters.Distinct().Count() != letters.Count) problems.Add("two peers share a letter");
+        var names = reg.Peers.Select(p => p.Name).Append(reg.SessionPeer.Name).Select(n => n.ToLowerInvariant()).ToList();
+        if (names.Distinct().Count() != names.Count) problems.Add("two peers share a name (the session peer and a launched peer must differ: a launched Claude model is not this session)");
         if (problems.Count > 0)
             throw new BridgeError($"{Paths.Registry} has problems: " + string.Join("; ", problems) + ".");
         return reg;
@@ -87,4 +97,17 @@ internal sealed class Registry
     public PeerDef Peer(string name)
         => Peers.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
            ?? throw new BridgeError($"There is no peer named '{name}' in {Paths.Registry}.");
+
+    // A peer for a new thread: it must exist and be turned on.
+    public PeerDef EnabledPeer(string name)
+    {
+        PeerDef p = Peer(name);
+        if (!p.Enabled)
+            throw new BridgeError($"{Display(p.Name)} is turned off in {Paths.Registry}"
+                + (p.DisabledReason.Length > 0 ? $": {p.DisabledReason}" : ".")
+                + " Set \"enabled\": true for it once it can run, and check it with `peers --check`.");
+        return p;
+    }
+
+    public List<PeerDef> EnabledPeers() => Peers.Where(p => p.Enabled).ToList();
 }

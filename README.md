@@ -10,9 +10,10 @@ Claude writes the final proposal, the others check that it says what was agreed,
 result with an account of what changed and what is still open. You can watch the whole exchange
 as it happens.
 
-The peers as set up here are Claude in your own session (called Fable in the examples), GPT Astra
-through the Codex CLI, and Gemini Neon through the Antigravity CLI. Which models take part is a
-matter of configuration.
+The peers as set up here are Claude in your own session (the session peer), GPT Astra through
+the Codex CLI, Gemini Neon through the Antigravity CLI, and Claude Fable launched through Claude
+Code as a peer of its own, separate from your session. Fable is turned off in the registry until
+your Claude plan includes it. Which models take part is a matter of configuration.
 
 This repository also still contains the original claude-bridge: a small tool server that passes
 notes between Claude Desktop and Claude Code. See [the last section](#the-original-tool-server).
@@ -71,7 +72,8 @@ the rules are built to find out what holds up, and to report honestly where the 
 - The [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), to build the program.
 - [Claude Code](https://claude.com/claude-code).
 - For each other model, its command-line tool, installed and signed in by you:
-  the Codex CLI for Astra, the Antigravity CLI (`agy`) for Neon.
+  the Codex CLI for Astra, the Antigravity CLI (`agy`) for Neon. Fable uses the same Claude Code
+  and sign-in as your own session.
 
 No packages are downloaded. The program uses only what ships with .NET and Windows.
 
@@ -134,8 +136,10 @@ Everything lives in `%USERPROFILE%\.claude\bridge`:
 ## Safety, and where your text goes
 
 - **The launched peers cannot change anything.** Codex runs in its read-only sandbox. The
-  Antigravity CLI runs with a rule that denies file writes and commands. `install.ps1 -Check`
-  proves both on your machine.
+  Antigravity CLI runs with a rule that denies file writes and commands. Claude Code is given
+  only reading and web tools, in restricted and safe mode, with nobody to approve anything, and
+  without your session's environment variables, hooks or CLAUDE.md. `install.ps1 -Check`
+  proves each peer that is turned on, on your machine.
 - **They can read.** A launched peer can read files anywhere your account can, not only in the
   project folder. That includes the bridge's own folders, so the peers' texts are kept apart
   during a step by not being shown, not by a lock.

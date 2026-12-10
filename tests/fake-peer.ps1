@@ -1,5 +1,5 @@
-# A stand-in for a launched peer, used by run-tests.ps1. It prints what Codex or the Antigravity
-# CLI would print, but its "reply" is a file prepared by the test, so a whole discussion can be
+# A stand-in for a launched peer, used by run-tests.ps1. It prints what Codex, the Antigravity CLI
+# or Claude Code would print, but its "reply" is a file prepared by the test, so a whole discussion can be
 # run in seconds, costs nothing, and comes out the same every time.
 #
 # It is started in the scenario folder (the thread's project folder). The reply for a step is
@@ -34,6 +34,20 @@ if ((Split-Path $promptFile -Leaf) -like '*.followup.*') { $step += '.followup' 
 Add-Content -Path (Join-Path (Get-Location) "calls.$Name.log") -Value "$Name $step session=$Session"
 
 $prepared = Join-Path (Get-Location) "$Name.$step.md"
+if ($Format -eq 'claude-stream-json') {
+    # A launched Claude Code must not see the variables of the session that started the bridge.
+    $inherited = @(Get-ChildItem env: | Where-Object { $_.Name -like 'CLAUDE*' -or $_.Name -like 'ANTHROPIC*' } | ForEach-Object { $_.Name })
+    if ($inherited.Count -gt 0) {
+        [Console]::Error.WriteLine("fake peer: inherited the session's variables: $($inherited -join ', ')")
+        exit 1
+    }
+    # The real tool reports a model the plan does not cover with an error result line and exit code 1.
+    if (-not (Test-Path $prepared)) {
+        Emit @{ type = 'system'; subtype = 'init'; session_id = "fake-$Name"; model = 'stand-in' }
+        Emit @{ type = 'result'; subtype = 'success'; is_error = $true; result = 'Stand-in requires usage credits.'; session_id = "fake-$Name" }
+        exit 1
+    }
+}
 if (-not (Test-Path $prepared)) {
     [Console]::Error.WriteLine("fake peer: sign-in expired (there is no $Name.$step.md)")
     exit 1
@@ -51,6 +65,15 @@ if ($Format -eq 'codex-json') {
     Emit @{ type = 'item.completed'; item = @{ type = 'agent_message'; text = $text } }
     Emit @{ type = 'turn.completed'; usage = @{ input_tokens = 100; output_tokens = 50 } }
     [IO.File]::WriteAllText($ReplyFile, $text, (New-Object System.Text.UTF8Encoding($false)))
+}
+elseif ($Format -eq 'claude-stream-json') {
+    # A resumed conversation keeps its id; a new one gets a fresh id, as the real tool does.
+    $id = if ($Session) { $Session } else { "fake-$Name" }
+    Emit @{ type = 'system'; subtype = 'init'; session_id = $id; model = 'stand-in' }
+    Emit @{ type = 'assistant'; message = @{ content = @(@{ type = 'tool_use'; name = 'Read'; input = @{ file_path = $promptFile } }) } }
+    Emit @{ type = 'user'; message = @{ content = @(@{ type = 'tool_result'; is_error = $false; content = 'the prompt' }) } }
+    Emit @{ type = 'assistant'; message = @{ content = @(@{ type = 'text'; text = $text }) } }
+    Emit @{ type = 'result'; subtype = 'success'; is_error = $false; result = $text; session_id = $id; usage = @{ input_tokens = 10; cache_read_input_tokens = 90; cache_creation_input_tokens = 0; output_tokens = 50 } }
 }
 else {
     $half = [int]($text.Length / 2)

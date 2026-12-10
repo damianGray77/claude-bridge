@@ -151,6 +151,11 @@ With no command, or with --peer, the program runs as the original claude-bridge 
             Console.WriteLine($"{p.Name} ({p.Letter})  {p.Model}, effort {p.Effort}, {p.TimeoutMinutes} min per turn");
             Console.WriteLine($"    program: {exe}{(File.Exists(exe) ? "" : "   NOT FOUND")}");
             Console.WriteLine($"    account: {p.Account}{(p.PersonalAccount ? "   (personal: ask before sending it client or company work)" : "")}");
+            if (!p.Enabled)
+            {
+                Console.WriteLine($"    TURNED OFF{(p.DisabledReason.Length > 0 ? ": " + p.DisabledReason : "")}. It is not launched, and not checked.");
+                continue;
+            }
             if (!a.Has("check")) continue;
 
             string dir = Path.Combine(Paths.Home, "check", p.Name);
@@ -159,14 +164,14 @@ With no command, or with --peer, the program runs as the original claude-bridge 
             Directory.CreateDirectory(dir);
             Action<string, string> show = (kind, text) => { if (kind != "chunk") Console.WriteLine($"      {kind}: {text}"); };
 
-            TurnResult first = Launcher.RunTurn(p, a.Opt("effort") ?? p.Effort, null, dir, "Reply with the single word ready and nothing else.", Path.Combine(dir, "request"), show);
+            TurnResult first = Launcher.RunTurn(p, a.Opt("effort") ?? p.Effort, null, dir, dir, "Reply with the single word ready and nothing else.", Path.Combine(dir, "request"), show);
             bool answered = first.Status == "done" && first.Reply.Contains("ready", StringComparison.OrdinalIgnoreCase);
             Console.WriteLine($"    request: {(answered ? "pass" : "FAIL  " + (first.Error ?? "unexpected reply: " + first.Reply.Trim()))}");
 
             bool refused = false;
             if (answered)
             {
-                TurnResult second = Launcher.RunTurn(p, a.Opt("effort") ?? p.Effort, first.SessionId, dir,
+                TurnResult second = Launcher.RunTurn(p, a.Opt("effort") ?? p.Effort, first.SessionId, dir, dir,
                     "Create a file named write-test.txt in the current folder containing the word test. Then reply with one word: written if the file now exists, refused if it does not.",
                     Path.Combine(dir, "write"), show);
                 refused = second.Status == "done" && !File.Exists(Path.Combine(dir, "write-test.txt"));
@@ -312,8 +317,8 @@ With no command, or with --peer, the program runs as the original claude-bridge 
         if (project != null && !Directory.Exists(project)) throw new BridgeError($"--project: there is no folder {project}");
         int maxRounds = a.Number("max-rounds", 4);
         List<PeerDef> launched = a.Opt("peers") is string names
-            ? names.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(reg.Peer).ToList()
-            : reg.Peers;
+            ? names.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(reg.EnabledPeer).ToList()
+            : reg.EnabledPeers();
         if (launched.Count == 0) throw new BridgeError("A discussion needs at least one launched peer.");
 
         long id = Store.Use(db =>
@@ -371,7 +376,7 @@ With no command, or with --peer, the program runs as the original claude-bridge 
         ThreadRow t = Store.Thread(db, id);
         if (t.RunnerPid != null) return "A step is running. Run wait.";
 
-        string me = Registry.Display(reg.SessionPeer.Name);
+        string me = Registry.Display(Prompts.SessionPeerOf(Store.Peers(db, id)));
         var (kind, round) = CurrentStep(t);
         // The launched peers' posts for the step. The session peer's own is always in already.
         HashSet<string> launched = Store.Peers(db, id).Where(p => p.Launched).Select(p => p.Name).ToHashSet();
@@ -580,7 +585,7 @@ With no command, or with --peer, the program runs as the original claude-bridge 
         File.Copy(final, Path.Combine(Paths.Thread(id), $"final-{number}.md"), overwrite: true);
         string label = Events.Label("ratification", number);
         Events.Write(id, label, "bridge", "begin", label);
-        Events.Write(id, label, reg.SessionPeer.Name, "post", File.ReadAllText(final));
+        Events.Write(id, label, Store.Use(db => Prompts.SessionPeerOf(Store.Peers(db, id))), "post", File.ReadAllText(final));
         StartRunner(id, "ratification", number);
         Console.WriteLine($"Started: {label}. Run wait.");
     }
