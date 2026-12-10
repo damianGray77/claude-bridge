@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace ClaudeBridge;
@@ -213,8 +214,17 @@ With no command, or with --peer, the program runs as the original claude-bridge 
         string record = Directory.EnumerateFiles(Path.Combine(Paths.ClaudeHome, "projects"), session + ".jsonl", SearchOption.AllDirectories).FirstOrDefault()
             ?? throw new BridgeError($"There is no record of session {session} under {Path.Combine(Paths.ClaudeHome, "projects")}.");
 
-        // Things Claude Code records as the user's turn that the user did not say.
-        string[] notSpoken = { "<command-", "<local-command-", "<system-reminder>", "<task-notification>" };
+        // Things Claude Code records as the user's turn that the user did not say. The desktop app
+        // puts its notes (<system-reminder>) in blocks of their own ahead of what was typed, so each
+        // block is judged by itself: dropping a whole message for its first block lost every message.
+        string[] notSpoken = { "<command-", "<local-command-", "<task-notification>", "<agent-message", "[Subagent hand-back]",
+                               "Another Claude session sent a message", "This session is being continued", "Tool loaded." };
+        var reminder = new Regex(@"<system-reminder>.*?</system-reminder>\s*", RegexOptions.Singleline);
+        string Spoken(string said)
+        {
+            string t = reminder.Replace(said, "").Trim();
+            return notSpoken.Any(t.StartsWith) ? "" : t;
+        }
         var turns = new List<(string Who, string Text)>();
         // The session is still writing to this file, hence the share mode, and hence a last line that may be half written.
         using (var reader = new StreamReader(new FileStream(record, FileMode.Open, FileAccess.Read, FileShare.ReadWrite), Encoding.UTF8))
@@ -229,20 +239,34 @@ With no command, or with --peer, the program runs as the original claude-bridge 
                 {
                     JsonElement e = doc.RootElement;
                     string type = e.TryGetProperty("type", out JsonElement ty) ? ty.GetString() ?? "" : "";
-                    if (type is not ("user" or "assistant")) continue;
                     // Left out: work done by sub-agents, entries Claude Code added by itself, and the
                     // summary that replaces older messages when a long conversation is compacted
                     // (the original messages are all still in the file).
-                    if (new[] { "isSidechain", "isMeta", "isCompactSummary" }.Any(flag => e.TryGetProperty(flag, out JsonElement f) && f.ValueKind == JsonValueKind.True)) continue;
-                    if (!e.TryGetProperty("message", out JsonElement message) || !message.TryGetProperty("content", out JsonElement content)) continue;
+                    if (new[] { "isSidechain", "isMeta", "isCompactSummary", "isVisibleInTranscriptOnly" }.Any(flag => e.TryGetProperty(flag, out JsonElement f) && f.ValueKind == JsonValueKind.True)) continue;
+
+                    JsonElement content;
+                    if (type is "user" or "assistant")
+                    {
+                        if (!e.TryGetProperty("message", out JsonElement message) || !message.TryGetProperty("content", out content)) continue;
+                    }
+                    // A message the owner typed while the session was still working is recorded as a
+                    // queued command, not as a user entry, and nowhere else.
+                    else if (type == "attachment" && e.TryGetProperty("attachment", out JsonElement at)
+                        && at.TryGetProperty("type", out JsonElement atType) && atType.GetString() == "queued_command"
+                        && at.TryGetProperty("commandMode", out JsonElement mode) && mode.GetString() == "prompt"
+                        && at.TryGetProperty("prompt", out content))
+                        type = "user";
+                    else continue;
 
                     // Content is plain text, or a list of blocks of which only the text ones were said aloud.
-                    string text = content.ValueKind == JsonValueKind.String ? content.GetString()!
-                        : string.Join("\n\n", content.EnumerateArray()
+                    IEnumerable<string> blocks = content.ValueKind == JsonValueKind.String ? new[] { content.GetString()! }
+                        : content.ValueKind != JsonValueKind.Array ? Array.Empty<string>()
+                        : content.EnumerateArray()
                             .Where(b => b.TryGetProperty("type", out JsonElement bt) && bt.GetString() == "text")
-                            .Select(b => b.GetProperty("text").GetString()));
-                    text = text.Trim();
-                    if (text.Length == 0 || (type == "user" && notSpoken.Any(text.StartsWith))) continue;
+                            .Select(b => b.GetProperty("text").GetString() ?? "");
+                    if (type == "user") blocks = blocks.Select(Spoken);
+                    string text = string.Join("\n\n", blocks.Select(b => b.Trim()).Where(b => b.Length > 0));
+                    if (text.Length == 0) continue;
 
                     string who = type == "user" ? reg.Owner : Registry.Display(reg.SessionPeer.Name);
                     if (turns.Count > 0 && turns[^1].Who == who) turns[^1] = (who, turns[^1].Text + "\n\n" + text);
