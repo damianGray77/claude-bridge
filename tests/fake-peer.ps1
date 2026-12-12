@@ -4,9 +4,11 @@
 #
 # It is started in the scenario folder (the thread's project folder). The reply for a step is
 # <name>.<step>.md in that folder, where <step> is proposal, round1, round2, ..., ratify1, ...,
-# with ".followup" added when the bridge asks for the closing blocks again. No such file means
-# the peer fails, the way a tool with an expired sign-in does. A first line "#delay N" makes it
-# take N seconds. Every call is noted in calls.<name>.log.
+# with ".rerun" added when its turn is run again after a grant, and ".followup" when the bridge
+# asks for the closing blocks again. No such file means the peer fails, the way a tool with an
+# expired sign-in does. A first line "#delay N" makes it take N seconds. Every call is noted in
+# calls.<name>.log. Arguments after its own (a launch's folders and settings file, as a real
+# tool is given them) are noted in args.<name>.log, one call per line, separated by |.
 param(
     [string]$Format,
     [string]$Name,
@@ -28,10 +30,12 @@ $stepDir = Split-Path $promptFile -Parent
 $stepName = Split-Path $stepDir -Leaf                        # proposals, a round number, or a final number
 $above = Split-Path (Split-Path $stepDir -Parent) -Leaf      # rounds or ratify
 $step = if ($stepName -eq 'proposals') { 'proposal' } elseif ($above -eq 'ratify') { "ratify$stepName" } else { "round$stepName" }
+if ((Split-Path $promptFile -Leaf) -like '*.rerun.*') { $step += '.rerun' }
 if ((Split-Path $promptFile -Leaf) -like '*.followup.*') { $step += '.followup' }
 
 # One log per peer: two peers run at the same moment, and two appends to one file collide.
 Add-Content -Path (Join-Path (Get-Location) "calls.$Name.log") -Value "$Name $step session=$Session"
+if ($args.Count -gt 0) { Add-Content -Path (Join-Path (Get-Location) "args.$Name.log") -Value "$step|$($args -join '|')" }
 
 $prepared = Join-Path (Get-Location) "$Name.$step.md"
 if ($Format -eq 'claude-stream-json') {

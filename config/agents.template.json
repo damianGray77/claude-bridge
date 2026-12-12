@@ -10,11 +10,33 @@
 
   // The peers the bridge launches. In the argument lists, the parts in braces are filled in for
   // each launch: {effort} {instructions} {startDir} {readDir} {replyFile} {prompt} {sessionId}
-  // {timeoutSeconds} {home}. {startDir} is the thread's project folder (or the thread folder when
-  // there is none); {readDir} is the thread folder, where the peer's instructions are. Each list
-  // item is passed as one argument, so nothing needs quoting.
+  // {timeoutSeconds} {home} {grants} {settings}. {startDir} is the thread's project folder (or the
+  // thread folder when there is none); {readDir} is the thread folder, where the peer's
+  // instructions are. Each list item is passed as one argument, so nothing needs quoting.
+  // {grants}, an argument by itself in the value list of --add-dir, becomes one argument per
+  // folder: the peer's "standing" folders and what the thread has granted it. {settings} becomes
+  // the path of a settings file written for that launch: the peer's "settings", with deny rules
+  // for the secrets list and the peer's "deny" list added in its tool's own form.
   // "enabled": false keeps a peer in the registry without launching it; "disabledReason" says why.
   // "clearEnv" lists prefixes of inherited environment variables to remove before "env" is applied.
+
+  // Read grants. "grantable": the folders the session peer may let a launched peer read in one
+  // thread (`claude-bridge grant`), as it may read them itself. Name only folders you are content
+  // for every launched peer's provider to see. A peer with its own "grantable" list is held to
+  // that instead. Grants matter only to a peer whose tool confines its reading ({grants} in its
+  // arguments): Codex in its read-only sandbox and the Antigravity CLI read the whole disk already.
+  // "secrets": never granted, and refused to the peers wherever their tool can refuse a read. An
+  // entry with no folder in it is a name, matched against every part of a path (* is any text);
+  // one with a folder in it is a path. Leave "secrets" out to use the bridge's own list, which is
+  // this one.
+  "access": {
+    "grantable": [],
+    "secrets": [".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "id_rsa*", "id_ed25519*", "id_ecdsa*", "*.kdbx",
+                "credentials*.json", ".git-credentials", ".netrc", ".npmrc", ".pypirc", "settings.local.json",
+                ".ssh", ".aws", ".azure", ".gnupg",
+                "%USERPROFILE%\\.claude\\.credentials.json", "%USERPROFILE%\\.codex\\auth.json", "%USERPROFILE%\\.gemini"]
+  },
+
   "peers": [
     {
       "name": "astra",
@@ -57,13 +79,20 @@
       "env": {},
       "instructions": "",
 
-      // The settings file is what stops it changing files. It applies to that one launch only,
-      // so it is passed every time, first launch or resume. Do not use --mode plan: that makes
-      // it write a plan document instead of answering.
+      // The settings are what stop it changing files. They apply to that one launch only, so they
+      // are passed every time, first launch or resume. Do not use --mode plan: that makes it write
+      // a plan document instead of answering.
+      // Its reading cannot be confined (checked with version 1.5.29): an allow rule changes
+      // nothing, since reads are allowed everywhere already, and a deny rule outranks an allow,
+      // so "deny everything but" cannot be written. A deny rule does refuse one folder or file,
+      // and the turn goes on. The bridge adds the secrets that are paths, and "deny", as such
+      // rules; a rule with a pattern in it (**/.env) matches nothing, so names cannot be refused.
+      "settings": { "permissions": { "deny": ["write_file(*)", "command(*)"] } },
+      "deny": [],
       "firstArgs": ["-p", "{prompt}", "--model", "gemini-4-neon-{effort}", "--output-format", "stream-json",
-                    "--print-timeout", "{timeoutSeconds}s", "--settings", "{home}\\neon-readonly.json"],
+                    "--print-timeout", "{timeoutSeconds}s", "--settings", "{settings}"],
       "resumeArgs": ["-p", "{prompt}", "--model", "gemini-4-neon-{effort}", "--output-format", "stream-json",
-                     "--print-timeout", "{timeoutSeconds}s", "--settings", "{home}\\neon-readonly.json",
+                     "--print-timeout", "{timeoutSeconds}s", "--settings", "{settings}",
                      "--conversation", "{sessionId}"]
     },
     {
@@ -94,19 +123,25 @@
       // --safe-mode turns off hooks, CLAUDE.md, skills and MCP servers, and --permission-prompts
       // none refuses anything that would need a person. All of it applies to one launch only, so
       // it is passed every time. The prompt must follow -p directly: --tools, --allowedTools and
-      // --add-dir take every value up to the next flag.
+      // --add-dir take every value up to the next flag, which is why {grants} is followed by one.
+      // It reads the thread's folders, its "standing" folders, and what the thread grants it.
+      // --settings still applies under --restricted: it carries the deny rules for the secrets.
+      "standing": [],
+      "deny": [],
       "firstArgs": ["-p", "{prompt}", "--model", "claude-fable-5-2", "--effort", "{effort}",
                     "--output-format", "stream-json", "--verbose",
                     "--tools", "Read,Grep,Glob,WebSearch,WebFetch", "--allowedTools", "Read,Grep,Glob,WebSearch,WebFetch",
                     "--restricted", "--safe-mode", "--strict-mcp-config",
                     "--permission-mode", "dontAsk", "--permission-prompts", "none",
-                    "--add-dir", "{readDir}", "--append-system-prompt", "{instructions}"],
+                    "--add-dir", "{readDir}", "{grants}", "--settings", "{settings}",
+                    "--append-system-prompt", "{instructions}"],
       "resumeArgs": ["-p", "{prompt}", "--model", "claude-fable-5-2", "--effort", "{effort}",
                      "--output-format", "stream-json", "--verbose",
                      "--tools", "Read,Grep,Glob,WebSearch,WebFetch", "--allowedTools", "Read,Grep,Glob,WebSearch,WebFetch",
                      "--restricted", "--safe-mode", "--strict-mcp-config",
                      "--permission-mode", "dontAsk", "--permission-prompts", "none",
-                     "--add-dir", "{readDir}", "--append-system-prompt", "{instructions}",
+                     "--add-dir", "{readDir}", "{grants}", "--settings", "{settings}",
+                     "--append-system-prompt", "{instructions}",
                      "--resume", "{sessionId}"]
     }
   ]

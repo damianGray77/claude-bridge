@@ -74,8 +74,8 @@ internal static class McpServer
             try
             {
                 string full = Path.GetFullPath(r);
-                string real = (Directory.Exists(full) || File.Exists(full)) ? GetFinalPath(full) : full;
-                Roots.Add(real.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                string real = (Directory.Exists(full) || File.Exists(full)) ? PathGuard.RealPath(full) : full;
+                Roots.Add(PathGuard.Trim(real));
             }
             catch (Exception ex)
             {
@@ -467,71 +467,33 @@ internal static class McpServer
 
     // ----- path validation (the security boundary) -----
     //
-    // Reject anything that resolves outside the allowlist. We defeat ".." by canonicalizing
-    // the string, and defeat symlink/junction escape by resolving the deepest EXISTING ancestor
-    // to its real on-disk path (GetFinalPathNameByHandle) before re-checking containment. A
-    // not-yet-existing remainder cannot escape because it has no links to follow and no "..".
+    // Reject anything that resolves outside the allowlist. PathGuard.Resolve defeats ".." and
+    // symlink or junction escape; see there.
     private static string ValidatePath(string requested, bool mustExist)
     {
         if (string.IsNullOrWhiteSpace(requested)) throw Deny(requested ?? "", "empty path");
 
-        string full;
-        try
-        {
-            if (!Path.IsPathRooted(requested)) throw new ArgumentException("not absolute");
-            full = Path.GetFullPath(requested);
-        }
-        catch
-        {
-            throw Deny(requested, "path must be absolute and well-formed");
-        }
-
-        // Walk up to the deepest ancestor that actually exists on disk.
-        string? probe = full;
-        while (probe != null && !File.Exists(probe) && !Directory.Exists(probe))
-        {
-            string? parent = Path.GetDirectoryName(probe);
-            probe = (string.IsNullOrEmpty(parent) || parent == probe) ? null : parent;
-        }
-
         string realFull;
         try
         {
-            if (probe == null)
-            {
-                realFull = full;
-            }
-            else
-            {
-                string realProbe = GetFinalPath(probe);
-                string remainder = full.Length > probe.Length ? full.Substring(probe.Length) : "";
-                remainder = remainder.TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                realFull = remainder.Length == 0 ? realProbe : Path.GetFullPath(Path.Combine(realProbe, remainder));
-            }
+            realFull = PathGuard.Resolve(requested);
         }
-        catch (Exception ex)
+        catch (ArgumentException)
+        {
+            throw Deny(requested, "path must be absolute and well-formed");
+        }
+        catch (Exception ex) when (ex is IOException || ex is NotSupportedException || ex is UnauthorizedAccessException)
         {
             throw Deny(requested, "cannot resolve real path: " + ex.Message);
         }
 
-        if (!UnderAnyRoot(realFull))
+        if (!Roots.Any(r => PathGuard.IsUnder(realFull, r)))
             throw Deny(requested, $"resolves outside the allowlist ({realFull})");
 
         if (mustExist && !File.Exists(realFull) && !Directory.Exists(realFull))
             throw new BridgeError($"Path not found: {realFull}");
 
         return realFull;
-    }
-
-    private static bool UnderAnyRoot(string p)
-    {
-        string pn = p.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        foreach (string r in Roots)
-        {
-            if (string.Equals(pn, r, StringComparison.OrdinalIgnoreCase)) return true;
-            if (pn.StartsWith(r + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return true;
-        }
-        return false;
     }
 
     private static BridgeError Deny(string requested, string reason)
@@ -586,42 +548,5 @@ internal static class McpServer
         if (v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out int i)) return i;
         if (v.ValueKind == JsonValueKind.String && int.TryParse(v.GetString(), out int j)) return j;
         return def;
-    }
-
-    // ----- Win32: resolve a path to its true on-disk location, following all links -----
-
-    private const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
-    private const uint OPEN_EXISTING = 3;
-    private const uint FILE_SHARE_ALL = 0x00000007;
-
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    private static extern SafeFileHandle CreateFileW(
-        string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes,
-        uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
-
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    private static extern uint GetFinalPathNameByHandleW(SafeFileHandle hFile, StringBuilder lpszFilePath, uint cchFilePath, uint dwFlags);
-
-    private static string GetFinalPath(string existingPath)
-    {
-        using SafeFileHandle h = CreateFileW(existingPath, 0, FILE_SHARE_ALL, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero);
-        if (h.IsInvalid)
-            throw new IOException($"cannot open '{existingPath}' (win32 error {Marshal.GetLastWin32Error()})");
-
-        var sb = new StringBuilder(512);
-        uint res = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0);
-        if (res == 0)
-            throw new IOException($"GetFinalPathNameByHandle failed (win32 error {Marshal.GetLastWin32Error()})");
-        if (res > sb.Capacity)
-        {
-            sb.EnsureCapacity((int)res + 1);
-            res = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0);
-            if (res == 0) throw new IOException($"GetFinalPathNameByHandle failed (win32 error {Marshal.GetLastWin32Error()})");
-        }
-
-        string p = sb.ToString();
-        if (p.StartsWith(@"\\?\UNC\", StringComparison.Ordinal)) return @"\\" + p.Substring(8);
-        if (p.StartsWith(@"\\?\", StringComparison.Ordinal)) return p.Substring(4);
-        return p;
     }
 }

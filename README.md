@@ -120,6 +120,55 @@ You can also start it yourself:
 
 `claude-bridge.exe help` lists every command.
 
+### Read access
+
+What a launched peer can read depends on its tool, and only Fable's can be confined:
+
+| Peer | What it can read |
+|---|---|
+| Astra (Codex) | every file your account can read. Its sandbox stops writing, not reading. |
+| Neon (Antigravity CLI) | every file your account can read, except paths its settings deny. Its allow rules confine nothing. |
+| Fable (Claude Code) | the project folder, the thread folder, its `standing` folders, and what the thread grants it |
+
+So Claude can open a folder to Fable for one thread, within limits you set in `agents.json`:
+
+- `access.grantable` lists the folders Claude may grant from. A peer can have its own,
+  narrower `grantable` list. Anything outside is refused, after `..`, junctions and links are
+  followed to where they really lead. Only you can add a folder.
+- `access.secrets` lists what is never granted: names such as `.env` or `*.pem`, matched
+  against every part of a path, and whole paths. The shipped list covers environment files,
+  keys, credential stores, package tokens, cloud and SSH folders, and the three tools' own
+  sign-in files. The same list is also denied to Fable by name and path, and to Neon by path,
+  in the settings each launch is given. Astra's tool cannot be given it.
+- A path that does not exist, or that the bridge itself cannot read, is refused. A file is
+  granted as the folder that holds it.
+
+Claude grants with `grant --thread N --path P [--peer fable]`, or at the start with
+`open ... --grant P`. A grant lasts for the thread and is listed by `status`.
+
+A peer that cannot read a file it needs is told not to guess, but to name it in an `access`
+block at the end of its post. When Fable asks for something it could be granted, the round is
+held, with nothing released or counted, and Claude either grants it and runs Fable's turn
+again (`start-round --rerun fable`), or releases the round as it stands
+(`start-round --release`). The other peers still never see a post before the whole round is in.
+
+To prove it on your machine, give the check a file under a folder that can be granted but that
+Fable cannot read yet:
+
+```powershell
+& "$env:USERPROFILE\.claude\bridge\bin\claude-bridge.exe" peers --check --peers fable,neon --read <file>
+```
+
+Fable must be refused, then read the file once its folder is granted; Neon must read it at
+once.
+
+A registry written by an older install has no `access` section, so nothing can be granted
+until you add one, with `{grants}` and `{settings}` in Fable's arguments and `{settings}` in
+Neon's, as in `config\agents.template.json`.
+
+Neon's tool refuses a file over 100 MB and has no way to read part of one or search it. A
+possible later fix is for the bridge's own tool server to offer such a `read_file`.
+
 ## Where things are kept
 
 Everything lives in `%USERPROFILE%\.claude\bridge`:
@@ -128,8 +177,8 @@ Everything lives in `%USERPROFILE%\.claude\bridge`:
 |---|---|
 | `bin\` | the built program |
 | `agents.json` | the peers: which program to launch for each, with which arguments. Edit it by hand. |
-| `neon-readonly.json` | the rule that stops the Antigravity CLI changing files |
-| `bridge.db` | threads, posts, points and votes |
+| `neon-readonly.json` | the rule that stops the Antigravity CLI changing files, for a registry older than read grants. A newer one keeps Neon's rules in `agents.json` and writes them out for each launch. |
+| `bridge.db` | threads, posts, points, votes and read grants |
 | `threads\<n>\` | the record of one discussion: the brainstorm, every prompt, every post, each tool's raw output, and the final proposals. A step's posts are put here only when every peer's is in. |
 | `live\<n>\` | what is still being written: the output of the step in progress, and `events.jsonl`, which the watcher reads |
 
@@ -140,9 +189,10 @@ Everything lives in `%USERPROFILE%\.claude\bridge`:
   only reading and web tools, in restricted and safe mode, with nobody to approve anything, and
   without your session's environment variables, hooks or CLAUDE.md. `install.ps1 -Check`
   proves each peer that is turned on, on your machine.
-- **They can read.** A launched peer can read files anywhere your account can, not only in the
-  project folder. That includes the bridge's own folders, so the peers' texts are kept apart
-  during a step by not being shown, not by a lock.
+- **They can read.** Astra and Neon can read files anywhere your account can, not only in the
+  project folder. Fable reads only its folders and what Claude grants it, inside the folders
+  you list (see Read access). All of them can read the bridge's own thread folder, so the
+  peers' texts are kept apart during a step by not being shown, not by a lock.
 - **What a peer reads goes to its provider.** The brainstorm, the proposals and any file a peer
   opens are sent to OpenAI or Google under whatever account that tool is signed in with. A peer
   marked `personalAccount` in `agents.json` is one Claude asks you about before sending client
@@ -157,9 +207,9 @@ dotnet build src
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1
 ```
 
-The tests run five whole discussions through the real program against stand-in peers that play
-back prepared replies, and check every rule above. They call no model, take about a minute and
-a half, and never touch your real home folder.
+The tests run seven whole discussions through the real program against stand-in peers that
+play back prepared replies, and check every rule above, read grants included. They call no
+model, take about a minute and a half, and never touch your real home folder.
 
 ## The original tool server
 

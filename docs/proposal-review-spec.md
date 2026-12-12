@@ -231,7 +231,9 @@ account its tool is signed in with, a `personalAccount` mark, the output format 
 prints, the program path, a default effort, a time limit per turn, any environment variables,
 instructions text, and two argument lists: one for a first launch and one for a resume.
 Optionally it has `clearEnv`, prefixes of inherited environment variables to remove before
-its own are set, and `enabled` with `disabledReason`. A peer with `"enabled": false` stays
+its own are set, and `enabled` with `disabledReason`; and, for reading (5.13), `standing`
+(folders it may always read), `grantable` (a narrower list of folders it may be granted),
+`settings` (the settings its tool is launched with) and `deny` (paths it must never read). A peer with `"enabled": false` stays
 in the registry but is not launched: `open` leaves it out by default and refuses it by name,
 giving the reason, and `peers` lists it as turned off.
 
@@ -247,7 +249,9 @@ in, which the bridge cannot change.
 
 In the argument lists these parts are filled in for each launch: `{effort}`,
 `{instructions}`, `{startDir}`, `{readDir}`, `{replyFile}`, `{prompt}`, `{sessionId}`,
-`{timeoutSeconds}` and `{home}`. `{startDir}` is the thread's project folder, or the thread
+`{timeoutSeconds}`, `{home}`, `{settings}` (the path of a settings file written for that
+launch) and `{grants}` (an argument by itself, which becomes one argument per standing or
+granted folder, or none). `{startDir}` is the thread's project folder, or the thread
 folder when there is none; `{readDir}` is the thread folder, where the peer's instructions
 are. Each list item is passed to the tool as one argument, so nothing needs quoting.
 
@@ -271,18 +275,30 @@ What the shipped entries encode, each found by testing:
   telling it to ignore any standing instruction to run start-up scripts or write to a store.
   Both are in the registry, not in the program, because they depend on the machine's own
   Codex setup.
-- The Antigravity CLI is not read-only unless told to be. It is launched with a settings
-  file, `neon-readonly.json`, that denies file writes and commands. The file applies to that
-  one launch, so it is passed every time. Its "plan" mode is not used: it writes a plan
-  document instead of answering.
+- The Antigravity CLI is not read-only unless told to be. It is launched with settings that
+  deny file writes and commands: the peer's `settings` in the registry, written to a file for
+  each launch (`{settings}`) with the deny rules described in 5.13 added. The file applies to
+  that one launch, so it is passed every time. Its "plan" mode is not used: it writes a plan
+  document instead of answering. (Registries written before 5.13 pass `neon-readonly.json`.)
+- The Antigravity CLI's reading cannot be confined (version 1.5.29). Reads are allowed
+  everywhere unless denied, so an allow rule changes nothing; a deny rule outranks an allow,
+  so "deny everything but this" cannot be written; its `strict` mode refuses every read, even
+  one with an exact allow rule, and ends a headless turn with no output. A deny rule names a
+  folder (refusing everything in it) or a file, and the turn goes on after the refusal. A rule
+  with a pattern in it (`read_file(**/.env)`) matches nothing.
 - Claude Code is launched with `--tools Read,Grep,Glob,WebSearch,WebFetch` (and the same
   list in `--allowedTools`), so it has no tool that writes or runs anything; `--restricted`,
   which ignores the user's settings files and confines reading to the start folder and the
-  `--add-dir` folder (`{readDir}`); `--safe-mode`, which turns off hooks, CLAUDE.md, skills
-  and MCP servers; and `--permission-mode dontAsk` with `--permission-prompts none`, so
-  anything that would need a person is refused. All of it applies to one launch, so it is
-  passed every time, resume included. The prompt must come straight after `-p`, because
-  `--tools`, `--allowedTools` and `--add-dir` take every value up to the next flag.
+  `--add-dir` folders (`{readDir}`, then `{grants}`); `--safe-mode`, which turns off hooks,
+  CLAUDE.md, skills and MCP servers; and `--permission-mode dontAsk` with
+  `--permission-prompts none`, so anything that would need a person is refused. All of it
+  applies to one launch, so it is passed every time, resume included. The prompt must come
+  straight after `-p`, because `--tools`, `--allowedTools` and `--add-dir` take every value up
+  to the next flag; `{grants}` is followed by `--settings` for the same reason, and the
+  registry refuses a `{grants}` that is not in the value list of `--add-dir`. `--settings`
+  still applies under `--restricted`. Its deny rules are gitignore-style: `Read(//c/**/.env)`
+  refuses a `.env` anywhere on drive C. A relative rule (`Read(**/.env)`) matches only under
+  the start folder.
 - A Claude Code peer is started from inside the owner's Claude Code session, whose
   variables (its session id, entry point and connection) it would otherwise inherit and take
   for its own. Its `clearEnv` removes every inherited variable beginning `CLAUDE`,
@@ -296,18 +312,19 @@ What the shipped entries encode, each found by testing:
 
 The bridge has a home folder of its own, `%USERPROFILE%\.claude\bridge` unless `--home` or
 the `CLAUDE_BRIDGE_HOME` variable names another. It holds the built program (`bin\`),
-`agents.json`, `neon-readonly.json`, the thread folders (`threads\`), the live folders
+`agents.json`, `neon-readonly.json` (used only by registries older than 5.13), the thread folders (`threads\`), the live folders
 (`live\`), and the database, `bridge.db`. The program creates the tables when they are
 missing, and adds a column that a newer version needs, so the bridge depends on nothing else
 being installed and `init` upgrades an existing database.
 
 | Table | One row is | Notable columns |
 |---|---|---|
-| `threads` | a discussion | `brainstorm_path` (set for an independent start), `project_dir`, `max_rounds`, `current_round`, `tallied_round`, `phase`, `outcome`, `ended_by`, `finals`, `runner_pid`, `summary` |
+| `threads` | a discussion | `brainstorm_path` (set for an independent start), `project_dir`, `max_rounds`, `current_round`, `tallied_round`, `phase`, `outcome`, `ended_by`, `finals`, `runner_pid`, `summary`, `held` (a complete step held back for read access, 5.13) |
 | `thread_peers` | a peer in a thread | `letter`, `launched`, `effort`, `session_id` |
 | `posts` | one peer's turn in one step | `round`, `kind`, `status`, `content`, `error`, `verdict`, token counts |
 | `points` | a point | `kind`, `round_raised`, `statement`, `replaces`, `status`, `settled_round` |
 | `votes` | one peer's vote on a point in a round | `vote`, `reason` |
+| `grants` | a folder a launched peer may read in a thread | `peer`, `path`, `granted_at` |
 
 - A thread's `phase` is `proposals`, `discussion`, `writing`, `ratification`, `ready` or
   `closed`. Its `ended_by` is `settled`, `stable` or `limit`.
@@ -338,7 +355,10 @@ Each thread has two folders under the home folder.
   `<peer>.prompt.md` (exactly what a launched peer was asked), written when the step starts;
   and, once the step is complete, `<peer>.post.md` for every peer (exactly what the peer
   posted) and for each launched peer `<peer>.raw.jsonl` (exactly what its tool printed),
-  `<peer>.reply.txt` and `<peer>.stderr.txt`. A follow-up turn adds `<peer>.followup.*`.
+  `<peer>.reply.txt` and `<peer>.stderr.txt`, and `<peer>.settings.json` for a peer launched
+  with `{settings}`. A follow-up turn adds `<peer>.followup.*`. A turn run again after a read
+  grant adds `<peer>.rerun.*`, and the post it replaced is kept as
+  `<peer>.before-rerun.post.md`.
 - `final-<n>.md`: each final proposal that was handed in.
 
 `live\<id>\` holds what is still being written. No peer is pointed at it:
@@ -361,11 +381,12 @@ Both folders are outside any project, so discussion files never land in a workin
 | Command | What it does |
 |---|---|
 | `init` | Creates the home folder and the database when they are missing. Safe to repeat. |
-| `peers [--check] [--effort E]` | Lists the registry. `--check` sends each launched peer a real request, then resumes that conversation with a write attempt that must be refused. |
+| `peers [--check] [--effort E] [--peers a,b] [--read FILE]` | Lists the registry, with what each peer can read. `--check` sends each launched peer a real request, then resumes that conversation with a write attempt that must be refused. With `--read FILE` (or a folder, whose first small file is used), each peer is then asked for the file's first line: a peer that takes grants is launched without one and must be refused, then resumed with the file's folder granted and must quote it, so the folder must be one it can be granted; any other peer must quote it at once. `--peers` checks only those. |
 | `transcript --out FILE [--session ID] [--from TEXT] [--to TEXT]` | Writes a Claude Code conversation out word for word, for use as a brainstorm. `--from` and `--to` pick the part between two messages that contain those words. What the owner typed is kept and what the app added is left out, block by block: the desktop app puts its notes (`<system-reminder>`) in blocks of their own ahead of the typed text, and task notices, hand-backs from sub-agents and messages from other sessions are not the owner's words. A message the owner typed while the session was still working is recorded as a queued command, and is included. |
-| `open --title T --draft FILE (--brainstorm FILE \| --single-draft) [--project DIR] [--peers a,b] [--max-rounds N] [--effort E]` | Opens a thread. With `--brainstorm` it is an independent start and `--draft` is the session peer's own proposal. With `--single-draft`, `--draft` is one existing text for the others to review. Exactly one of the two is required. |
+| `open --title T --draft FILE (--brainstorm FILE \| --single-draft) [--project DIR] [--peers a,b] [--max-rounds N] [--effort E]` | Opens a thread. With `--brainstorm` it is an independent start and `--draft` is the session peer's own proposal. With `--single-draft`, `--draft` is one existing text for the others to review. Exactly one of the two is required. `--grant`, which may be repeated, grants a folder to every peer in the thread that takes grants, before the first step; if any grant is refused, the thread is not opened. |
+| `grant --thread N --path PATH [--path PATH]... [--peer a,b]` | Grants folders to launched peers in an open thread (5.13): to the peers named, or to every one in the thread that takes grants. All or nothing: if one is refused, none is granted. A grant is used from the peer's next launch. |
 | `rules --thread N` | Prints the rules every peer follows, as the session peer is given them. |
-| `start-round --thread N [--post FILE] [--retry]` | Starts the next step and returns at once. `--post` is the session peer's own post, which is checked before anything starts. `--retry` runs again only the peers whose turn failed. |
+| `start-round --thread N [--post FILE] [--retry] [--rerun a,b \| --release]` | Starts the next step and returns at once. `--post` is the session peer's own post, which is checked before anything starts. `--retry` runs again only the peers whose turn failed. When a step is held for read access (5.13), exactly one of `--rerun` (run those peers' turn again, with what has been granted since) and `--release` (count the step as it stands) is required, and nothing else. |
 | `wait --thread N [--timeout SECONDS]` | Waits for the running step, then prints what was posted and the ledger. Exits with code 2 if the step is still running when the time is up, and says who is still working. |
 | `status --thread N` | The ledger, the phase, the outcome, and what comes next. |
 | `read --thread N [--round R \| --proposals \| --ratification R]` | Prints posts. |
@@ -396,7 +417,9 @@ A step is the proposals, one round, or one check of a final proposal.
 7. When every launched peer's post for the step is done, put all the step's posts and tool
    output in the thread folder. Then: after the proposals, move the thread to the discussion;
    after a round, count it (section 4); after a check, move the thread to `ready` or back to
-   `writing`. A step with a failed peer publishes and counts nothing.
+   `writing`. A step with a failed peer publishes and counts nothing. A complete step in
+   which a peer that takes grants asked for a folder it could be granted is held instead
+   (5.13).
 
 A fresh conversation is given the rules, the files to read and the whole history. A
 continuing one is given only the other peers' posts from the last round and the ledger.
@@ -516,6 +539,63 @@ cannot check; leave the other peers at the registry's effort unless the owner sa
 keep going until the bridge reports the discussion over; write the final proposal from the
 ledger by the rules in section 5.9; and report to the owner how the discussion ended, whether
 the final proposal was confirmed, every point's outcome, the dissent and the open questions.
+It also tells the session peer when and how to grant read access (5.13).
+
+### 5.13 Read access
+
+The launched peers' tools differ in what they let a peer read, and only one of them can be
+confined:
+
+| Tool | What a peer can read | What a grant changes |
+|---|---|---|
+| Codex, `-s read-only` | every file the account can read | nothing: the sandbox stops writing, not reading |
+| Antigravity CLI | every file the account can read, except what a deny rule names | nothing: an allow rule confines nothing (5.3) |
+| Claude Code, `--restricted` | its start folder, the thread folder, its `standing` folders, and what the thread grants it | the folder is added with `--add-dir` from its next launch |
+
+A peer takes grants when its argument lists hold `{grants}`. For the others, the bridge says
+so instead of granting, and an access request from one of them is noted, not acted on: the
+cause was something else, such as a file over the tool's size limit.
+
+**What can be granted.** The registry's `access` section lists the folders the session peer
+may grant from (`grantable`) and what it may never grant (`secrets`). A peer can have a
+`grantable` list of its own, which replaces the shared one for that peer, for a peer whose
+account calls for a narrower reach. A grant is refused when the path, after `..`, junctions
+and links are resolved to where they really lead, is outside every grantable folder (only the
+owner can add one, by editing the registry); when it is a secret; when it does not exist;
+and when the bridge itself cannot read it, since the bridge runs as the owner's account and
+the session peer grants only what it could read itself. A file is granted as the folder that
+holds it, because the tools that take grants are given folders, and that folder is checked
+the same way. A grant is recorded in the `grants` table for one peer in one thread, is
+listed by `status` and the line that says what comes next, and lasts until the thread ends.
+
+**Secrets.** An entry with a folder in it is a path: that file or folder, and everything in
+it, is refused, and so is a folder that holds it. An entry without one is a name, with `*` and
+`?` as wildcards, and refuses any path with a part of that name (`.env`, `*.pem`, `.ssh`). The
+shipped list covers environment files, keys and certificates, credential stores, package
+manager tokens, cloud and SSH folders, and the three tools' own sign-in files. The same list
+is also refused to the peers whose tools can refuse a read, through the settings file each
+launch is given (`{settings}`) with the peer's own `deny` paths added: to Claude Code as names
+on every drive the launch can read and as paths; to the Antigravity CLI as paths only, since a
+name with a pattern matches nothing there. Codex cannot be given either.
+
+**Asking for access.** The rules tell a launched peer that, when a file or folder it needs
+cannot be read, it is not to guess what it says, but to name it in an `access` block at the
+very end of its post, one whole path per line. When a step is complete and one of the peers
+that just ran asked for a folder that takes a grant it does not yet have, the step is held:
+nothing in it is put in the thread folder or counted, and `threads.held` is set. The line that
+says what comes next names each request with the `grant` command that would open it, or why it
+cannot be granted. The session peer then does one of two things:
+
+- grants what it judges the discussion needs and runs `start-round --rerun <peer>`. Only that
+  peer is resumed, told which folders it may now read, and asked for its reply again under
+  the same instructions; the new reply replaces the held one. The other peers' posts are not
+  changed, and no peer sees another's post for the step before the step is released, as
+  always.
+- runs `start-round --release`, which counts the step as it stands.
+
+When a peer is run again, only its new reply can hold the step once more: the requests that
+held it the first time have had their answer. A request in a released step is still shown,
+with whether it has been granted since, so the session peer can grant it for later steps.
 
 ## 6. Installing on another machine
 
@@ -546,9 +626,15 @@ settings or permissions.
 - **Their powers differ.** In its sandbox Codex can still run commands that only read. The
   deny rule stops the Antigravity CLI running any command, so that peer can read files and
   search the web but cannot check a claim that needs a command.
-- **Launched peers can read widely.** Neither is limited to the folder it starts in, and
-  whatever a peer reads is sent to its provider under whatever account its tool is signed in
+- **Launched peers can read widely.** Codex and the Antigravity CLI read the whole disk; Claude
+  Code reads its thread's folders, its standing folders and what the thread grants it (5.6).
+  Whatever a peer reads is sent to its provider under whatever account its tool is signed in
   with.
+- **The session peer grants only inside the owner's list.** A grant must be inside a folder the
+  owner listed as grantable in `agents.json`, must exist, must be readable by the bridge, and
+  must not be on the secrets list. The secrets are also refused to each peer whose tool can
+  refuse a read: by name and path for Claude Code, by path only for the Antigravity CLI, not at
+  all for Codex.
 - **A personal account is marked.** A peer with `personalAccount` set is one the session peer
   asks the owner about before it is sent client or company work. A thread can be opened
   without that peer.
@@ -570,9 +656,9 @@ remembers the first turn; reading a file inside and outside the starting folder;
 and refusal of creating a file, editing a file and running a command that writes, including
 after a resume.
 
-**The whole flow, with stand-in peers.** `tests\run-tests.ps1` runs five discussions through
-the real program against a script that plays back prepared replies in either tool's output
-format, and makes 67 checks. Every rule in section 4 has a check that fails without it. The
+**The whole flow, with stand-in peers.** `tests\run-tests.ps1` runs seven discussions through
+the real program against a script that plays back prepared replies in any of the three
+tools' output formats, and makes 107 checks. Every rule in section 4 has a check that fails without it. The
 discussions are:
 
 1. A review of one draft that ends settled in two rounds, with a verified fact, an owner
@@ -588,6 +674,15 @@ discussions are:
    vote against one's own point refused, abstain, a partly checked fact, an accepted point
    marked challenged, a point not reviewed, and a final proposal left unratified. One stand-in
    is made slow here so that the thread folder can be looked at while a step is running.
+6. A launched Claude Code peer apart from the session, a peer turned off, and a Claude Code
+   peer whose model the plan does not include.
+7. Read grants: a registry with `{grants}` outside the value list of `--add-dir` refused; a
+   grant refused outside the grantable folders, by a `..` path or a junction that leads out of
+   them, for a secret by name and by path, and for a missing path; a grant to a peer that reads
+   every folder already, which changes nothing; a file granted as its folder; a grant at `open`; the arguments and
+   deny rules each stand-in was launched with; a step held for an access request, with nothing
+   published; a rerun of only that peer with the grant, its first post kept; a request that
+   cannot be granted, which does not hold the step; and a release of a held step.
 
 It calls no model and takes about a minute and a half.
 
@@ -669,6 +764,12 @@ does not change it and does not use it.
 - A page or window for the live view, in place of the terminal.
 - Watching Codex write a message as it goes.
 - Other tools, and anything other than Windows.
+- Confining what Codex and the Antigravity CLI read (5.13). Neither tool can do it in the
+  versions tested.
+- Reading large files for the Antigravity CLI. Its `read_file` refuses a file over 100 MB, and
+  it has no tool that searches or reads part of a file. A possible way round it is the
+  bridge's own tool server (section 10) offering a `read_file` with line ranges and a search,
+  limited to the thread's granted folders.
 
 ## 12. Not yet known
 
@@ -679,5 +780,4 @@ does not change it and does not use it.
   The 45-minute limit per turn is a guess until one has.
 - How the newer rules behave with real models. Abstain, the four ways a fact can end, and
   the challenged mark have only been run with stand-in peers.
-- Whether the Antigravity CLI's reads can be limited to named folders.
 - How the rules hold up with more than three peers, or with a much longer proposal.

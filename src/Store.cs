@@ -9,7 +9,7 @@ namespace ClaudeBridge;
 // outcome: consensus | majority | unresolved | stopped
 // ended_by (why the discussion was over): settled | stable | limit
 internal sealed record ThreadRow(long Id, string Title, bool HasBrainstorm, string? ProjectDir, int MaxRounds,
-    int Round, int TalliedRound, string Phase, string? Outcome, int Finals, long? RunnerPid, string? EndedBy);
+    int Round, int TalliedRound, string Phase, string? Outcome, int Finals, long? RunnerPid, string? EndedBy, bool Held);
 
 internal sealed record PeerRow(string Name, string Letter, bool Launched, string? Effort, string? SessionId);
 
@@ -22,6 +22,9 @@ internal sealed record PostRow(long Id, int Round, string Peer, string Kind, str
 internal sealed record PointRow(string Id, string Author, string Kind, int RoundRaised, string Statement, string? Replaces, string Status);
 
 internal sealed record VoteRow(string PointId, string Peer, int Round, string Vote, string Reason);
+
+// A folder a launched peer may read in one thread, besides its standing folders.
+internal sealed record GrantRow(string Peer, string Path, string GrantedAt);
 
 // The bridge's own database, bridge.db in its home folder. It is a separate file from Claude's
 // memory database so that the bridge installs on a machine that has no memory system.
@@ -93,6 +96,13 @@ internal static class Store
   reason     TEXT NOT NULL,
   PRIMARY KEY (thread_id, point_id, peer, round)
 )",
+@"CREATE TABLE IF NOT EXISTS grants (
+  thread_id   INTEGER NOT NULL REFERENCES threads(id),
+  peer        TEXT NOT NULL COLLATE NOCASE,
+  path        TEXT NOT NULL COLLATE NOCASE,   -- a folder, resolved to where it really is
+  granted_at  TEXT NOT NULL,
+  PRIMARY KEY (thread_id, peer, path)
+)",
     };
 
     public static void Init()
@@ -108,6 +118,10 @@ internal static class Store
             bool hasEndedBy = false;
             Db.Run(db, "SELECT 1 FROM pragma_table_info('threads') WHERE name = 'ended_by';", null, _ => hasEndedBy = true);
             if (!hasEndedBy) Db.Run(db, "ALTER TABLE threads ADD COLUMN ended_by TEXT;");
+            // Set while a complete step is held back because a peer asked for read access.
+            bool hasHeld = false;
+            Db.Run(db, "SELECT 1 FROM pragma_table_info('threads') WHERE name = 'held';", null, _ => hasHeld = true);
+            if (!hasHeld) Db.Run(db, "ALTER TABLE threads ADD COLUMN held INTEGER NOT NULL DEFAULT 0;");
             return 0;
         });
     }
@@ -139,11 +153,11 @@ internal static class Store
     public static ThreadRow Thread(IntPtr db, long id)
     {
         ThreadRow? t = null;
-        Db.Run(db, "SELECT id, title, brainstorm_path, project_dir, max_rounds, current_round, tallied_round, phase, outcome, finals, runner_pid, ended_by FROM threads WHERE id = ?;",
+        Db.Run(db, "SELECT id, title, brainstorm_path, project_dir, max_rounds, current_round, tallied_round, phase, outcome, finals, runner_pid, ended_by, held FROM threads WHERE id = ?;",
             new object?[] { id },
             s => t = new ThreadRow(Db.Long(s, 0), Db.Text(s, 1)!, Db.Text(s, 2) != null, Db.Text(s, 3), (int)Db.Long(s, 4),
                 (int)Db.Long(s, 5), (int)Db.Long(s, 6), Db.Text(s, 7)!, Db.Text(s, 8), (int)Db.Long(s, 9),
-                Db.IsNull(s, 10) ? null : Db.Long(s, 10), Db.Text(s, 11)));
+                Db.IsNull(s, 10) ? null : Db.Long(s, 10), Db.Text(s, 11), Db.Long(s, 12) == 1));
         return t ?? throw new BridgeError($"There is no thread {id}.");
     }
 
@@ -180,6 +194,15 @@ internal static class Store
         Db.Run(db, "SELECT point_id, peer, round, vote, reason FROM votes WHERE thread_id = ? ORDER BY round;",
             new object?[] { id },
             s => list.Add(new VoteRow(Db.Text(s, 0)!, Db.Text(s, 1)!, (int)Db.Long(s, 2), Db.Text(s, 3)!, Db.Text(s, 4) ?? "")));
+        return list;
+    }
+
+    public static List<GrantRow> Grants(IntPtr db, long id)
+    {
+        var list = new List<GrantRow>();
+        Db.Run(db, "SELECT peer, path, granted_at FROM grants WHERE thread_id = ? ORDER BY peer, granted_at;",
+            new object?[] { id },
+            s => list.Add(new GrantRow(Db.Text(s, 0)!, Db.Text(s, 1)!, Db.Text(s, 2)!)));
         return list;
     }
 

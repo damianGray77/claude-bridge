@@ -79,6 +79,45 @@ handed in, so you never see the other peers' posts for a round before writing yo
 never see yours: a round's posts are put in the thread folder only when all of them are in. Do
 not try to get round this.
 
+### Read access
+
+Fable reads only the project folder, the thread folder, and its standing folders (`peers` lists
+them). Astra and Neon read every folder your account can: their tools cannot be confined, so a
+grant changes nothing for them. You can open a folder to Fable for one thread:
+
+```
+bridge.ps1 open ... --grant <folder>                         (at the start; repeat --grant for more)
+bridge.ps1 grant --thread N --path <folder> [--peer fable]   (later; used from its next launch)
+```
+
+- **Grant when the discussion needs files outside its folders**: data, results, another
+  project the proposal depends on. Grant at `open` when you already know, so the first step has
+  them. Grant the narrowest folder that holds what is needed. A file is granted as its folder.
+- **The user sets the limits.** Only folders under the registry's grantable list can be granted,
+  and never anything on its secrets list. A refusal says why. Do not get round one: do not copy
+  the file into the project or the thread folder, and do not quote it in a post. If the
+  discussion needs it, tell the user what was refused and why, and let them decide. Do not edit
+  `agents.json` yourself.
+- **What a peer reads goes to its provider.** Before granting a personal-account peer a folder
+  with client or company material, ask the user. The same holds for pointing Astra or Neon at a
+  file: they need no grant, so naming it is what sends it.
+
+A peer that could not read something names it in an `access` block at the end of its post. When
+Fable asks for a folder that can be granted, the round is **held**: it is complete, but nothing
+in it is released or counted, and the standing line lists each request with the `grant`
+command that would open it. Decide for each request whether the discussion needs it, then
+either:
+
+- grant what is needed, then `start-round --thread N --rerun fable`. Only Fable's turn runs
+  again, told what it may now read; its new post replaces the held one. Your own post for the
+  round is already in: do not hand it in again. Then `wait` as usual.
+- or `start-round --thread N --release`, which counts the round as it stands.
+
+A request from Astra or Neon does not hold the round: they could already read the folder, so
+something else stopped them, such as Neon's limit of 100 MB on a file. The standing line says
+so. If the point depends on that file, check it yourself and give what you found as a fact
+point, with what you checked.
+
 Stop when the standing line says the discussion is over. That is the bridge's decision. It ends
 when every point is settled, after a round in which nothing moved, or at the round limit, and it
 does not need agreement. The standing line says which of the three it was.

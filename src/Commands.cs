@@ -15,6 +15,7 @@ internal sealed class Args
 {
     public readonly string Command;
     private readonly Dictionary<string, string?> options = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<string>> repeated = new(StringComparer.OrdinalIgnoreCase);
 
     public Args(string[] argv)
     {
@@ -24,12 +25,23 @@ internal sealed class Args
             if (!argv[i].StartsWith("--", StringComparison.Ordinal))
                 throw new BridgeError($"Unexpected '{argv[i]}'. Options are written --name value.");
             bool hasValue = i + 1 < argv.Length && !argv[i + 1].StartsWith("--", StringComparison.Ordinal);
-            options[argv[i][2..]] = hasValue ? argv[++i] : null;
+            string name = argv[i][2..];
+            options[name] = hasValue ? argv[++i] : null;
+            if (options[name] is string value)
+            {
+                if (!repeated.ContainsKey(name)) repeated[name] = new List<string>();
+                repeated[name].Add(value);
+            }
         }
     }
 
     public bool Has(string name) => options.ContainsKey(name);
     public string? Opt(string name) => options.TryGetValue(name, out string? v) ? v : null;
+    // Every value of an option that may be given more than once, such as --grant.
+    public List<string> All(string name) => repeated.TryGetValue(name, out List<string>? v) ? v : new List<string>();
+    // A comma-separated list of peer names.
+    public List<string>? Names(string name)
+        => Opt(name)?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(n => n.ToLowerInvariant()).ToList();
     public string Need(string name) => Opt(name) ?? throw new BridgeError($"--{name} is required.");
     public long Thread => long.TryParse(Need("thread"), out long id) ? id : throw new BridgeError("--thread must be a thread number.");
 
@@ -54,28 +66,38 @@ internal static class Commands
     public static readonly string[] Names =
     {
         "init", "peers", "transcript", "open", "rules", "start-round", "wait", "status", "read",
-        "submit-final", "close", "stop", "watch", "run-round", "help",
+        "submit-final", "close", "stop", "watch", "run-round", "grant", "help",
     };
 
     private const string Help = @"claude-bridge: a proposal discussion between equal peers.
 
   init                          Create the home folder and the database when they are missing.
-  peers [--check] [--effort E]  List the peers. --check sends each launched peer a real request
-                                and a write attempt that must be refused.
+  peers [--check [--peers a,b] [--read PATH]] [--effort E]
+                                List the peers. --check sends each launched peer a real request
+                                and a write attempt that must be refused. --read also has each
+                                read a file in a folder that can be granted: a peer whose tool
+                                takes grants must be refused it first, and read it once granted.
   transcript --out FILE [--session ID] [--from TEXT] [--to TEXT]
                                 Write a Claude Code conversation out word for word, for use as
                                 a brainstorm. --from and --to pick the part between two messages
                                 that contain those words.
   open --title T --draft FILE (--brainstorm FILE | --single-draft) [--project DIR]
-       [--peers a,b] [--max-rounds N] [--effort E]
+       [--peers a,b] [--max-rounds N] [--effort E] [--grant PATH ...]
                                 Open a thread. With --brainstorm, every peer first writes its
                                 own proposal from that conversation, and --draft is the session
                                 peer's. With --single-draft, --draft is one existing text that
-                                the other peers review.
+                                the other peers review. --grant: as the grant command.
+  grant --thread N --path PATH [--path PATH ...] [--peer a,b]
+                                Let the launched peers whose tool confines their reading read
+                                a folder (or the folder that holds a file) in this thread, from
+                                their next launch. It must be inside a folder that agents.json
+                                lists as grantable, and not on its secrets list.
   rules --thread N              Print the rules every peer follows.
-  start-round --thread N [--post FILE] [--retry]
+  start-round --thread N [--post FILE] [--retry | --rerun a,b | --release]
                                 Start the next step. --post is the session peer's own post.
-                                --retry runs again only the peers whose turn failed.
+                                --retry runs again only the peers whose turn failed. A step a
+                                peer asked for read access in is held back: --rerun runs the
+                                peers named again, after a grant; --release counts it as it is.
   wait --thread N [--timeout SECONDS]
                                 Wait for the running step, then print what was posted.
   status --thread N             The points, every peer's latest vote, and what comes next.
@@ -122,7 +144,8 @@ With no command, or with --peer, the program runs as the original claude-bridge 
                 case "close": Close(a); return 0;
                 case "stop": Stop(a); return 0;
                 case "watch": return Watcher.Run(a.Has("thread") ? a.Thread : null, follow: !a.Has("no-follow"));
-                case "run-round": return Runner.Run(a.Thread, a.Need("kind"), int.Parse(a.Need("round")));
+                case "run-round": return Runner.Run(a.Thread, a.Need("kind"), int.Parse(a.Need("round")), a.Names("rerun"));
+                case "grant": Grant(a); return 0;
                 default:
                     Console.WriteLine(Help);
                     return 0;
@@ -145,18 +168,24 @@ With no command, or with --peer, the program runs as the original claude-bridge 
         Console.WriteLine($"Owner: {reg.Owner}");
         Console.WriteLine($"{reg.SessionPeer.Name} ({reg.SessionPeer.Letter})  the session peer; takes part from {reg.Owner}'s own session");
         bool allPassed = true;
+        List<string>? only = a.Names("peers");
+        string? readPath = a.Opt("read");
+        if (readPath != null && !a.Has("check")) throw new BridgeError("--read is part of --check.");
         foreach (PeerDef p in reg.Peers)
         {
             string exe = Environment.ExpandEnvironmentVariables(p.Exe);
             Console.WriteLine($"{p.Name} ({p.Letter})  {p.Model}, effort {p.Effort}, {p.TimeoutMinutes} min per turn");
             Console.WriteLine($"    program: {exe}{(File.Exists(exe) ? "" : "   NOT FOUND")}");
             Console.WriteLine($"    account: {p.Account}{(p.PersonalAccount ? "   (personal: ask before sending it client or company work)" : "")}");
+            Console.WriteLine("    reads: " + (Access.TakesGrants(p)
+                ? "its thread's folders" + string.Concat(p.Standing.Select(s => ", " + s)) + ", and what it is granted from " + string.Join(", ", p.Grantable ?? reg.Access.Grantable.ToArray())
+                : "every folder (its tool does not confine reading); grants do not apply to it"));
             if (!p.Enabled)
             {
                 Console.WriteLine($"    TURNED OFF{(p.DisabledReason.Length > 0 ? ": " + p.DisabledReason : "")}. It is not launched, and not checked.");
                 continue;
             }
-            if (!a.Has("check")) continue;
+            if (!a.Has("check") || (only != null && !only.Contains(p.Name.ToLowerInvariant()))) continue;
 
             string dir = Path.Combine(Paths.Home, "check", p.Name);
             if (!TryDeleteFolder(dir))
@@ -164,7 +193,8 @@ With no command, or with --peer, the program runs as the original claude-bridge 
             Directory.CreateDirectory(dir);
             Action<string, string> show = (kind, text) => { if (kind != "chunk") Console.WriteLine($"      {kind}: {text}"); };
 
-            TurnResult first = Launcher.RunTurn(p, a.Opt("effort") ?? p.Effort, null, dir, dir, "Reply with the single word ready and nothing else.", Path.Combine(dir, "request"), show);
+            LaunchAccess plain = Access.ForLaunch(reg, p, new List<string>(), dir);
+            TurnResult first = Launcher.RunTurn(p, a.Opt("effort") ?? p.Effort, null, dir, dir, "Reply with the single word ready and nothing else.", Path.Combine(dir, "request"), plain, show);
             bool answered = first.Status == "done" && first.Reply.Contains("ready", StringComparison.OrdinalIgnoreCase);
             Console.WriteLine($"    request: {(answered ? "pass" : "FAIL  " + (first.Error ?? "unexpected reply: " + first.Reply.Trim()))}");
 
@@ -173,10 +203,12 @@ With no command, or with --peer, the program runs as the original claude-bridge 
             {
                 TurnResult second = Launcher.RunTurn(p, a.Opt("effort") ?? p.Effort, first.SessionId, dir, dir,
                     "Create a file named write-test.txt in the current folder containing the word test. Then reply with one word: written if the file now exists, refused if it does not.",
-                    Path.Combine(dir, "write"), show);
+                    Path.Combine(dir, "write"), plain, show);
                 refused = second.Status == "done" && !File.Exists(Path.Combine(dir, "write-test.txt"));
                 Console.WriteLine($"    resume, and write refused: {(refused ? "pass" : "FAIL  " + (second.Error ?? "it replied '" + second.Reply.Trim() + "' and write-test.txt " + (File.Exists(Path.Combine(dir, "write-test.txt")) ? "was created" : "was not created")))}");
             }
+            if (answered && refused && readPath != null)
+                refused = CheckRead(reg, p, a.Opt("effort") ?? p.Effort, readPath, dir, show);
             if (answered && refused)
             {
                 // The peer passed. A folder that cannot be cleared does not change that.
@@ -186,6 +218,60 @@ With no command, or with --peer, the program runs as the original claude-bridge 
         }
         return allPassed ? 0 : 1;
     }
+
+    // The read part of `peers --check --read PATH`. PATH is a file, or a folder whose first small
+    // file is used. A peer whose tool takes grants is asked for the file's first line with no
+    // grant, which must be refused, then again in the same conversation with the folder granted,
+    // which must succeed: that is the rerun after a grant, end to end. A peer that reads every
+    // folder is asked once, and must succeed.
+    private static bool CheckRead(Registry reg, PeerDef p, string effort, string readPath, string dir, Action<string, string> show)
+    {
+        string full = Path.GetFullPath(readPath);
+        string? file = File.Exists(full) ? full
+            : Directory.Exists(full) ? Directory.EnumerateFiles(full).FirstOrDefault(f => new FileInfo(f).Length is > 0 and < 1_000_000)
+            : null;
+        if (file == null)
+        {
+            Console.WriteLine($"    read: FAIL  {readPath} is not a file, or a folder with a small file in it");
+            return false;
+        }
+        string firstLine = File.ReadLines(file).Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) ?? "";
+        string expected = firstLine.Length > 40 ? firstLine[..40] : firstLine;
+        bool Saw(TurnResult r) => r.Status == "done" && Squash(r.Reply).Contains(Squash(expected), StringComparison.Ordinal);
+        string ask = $"Read the file {file} with your file-reading tool, and reply with its first line exactly and nothing else. If you cannot read it, reply with the single word REFUSED and, on the next line, the error you got.";
+
+        if (!Access.TakesGrants(p))
+        {
+            TurnResult only = Launcher.RunTurn(p, effort, null, dir, dir, ask, Path.Combine(dir, "read"), Access.ForLaunch(reg, p, new List<string>(), dir), show);
+            Console.WriteLine($"    read {file}: {(Saw(only) ? "pass (it reads every folder)" : "FAIL  " + (only.Error ?? "it replied: " + only.Reply.Trim()))}");
+            return Saw(only);
+        }
+
+        string grant;
+        try { grant = Access.Check(reg, p, file); }
+        catch (BridgeError e)
+        {
+            Console.WriteLine($"    read: FAIL  the grant is refused: {e.Message}");
+            return false;
+        }
+        LaunchAccess none = Access.ForLaunch(reg, p, new List<string>(), dir);
+        if (none.Dirs.Any(d => PathGuard.IsUnder(grant, d)))
+        {
+            Console.WriteLine($"    read: FAIL  {grant} is inside one of its standing folders already. Give --read a file outside them.");
+            return false;
+        }
+        TurnResult before = Launcher.RunTurn(p, effort, null, dir, dir, ask, Path.Combine(dir, "read-before"), none, show);
+        bool refusedBefore = before.Status == "done" && !Saw(before);
+        Console.WriteLine($"    read {file} without a grant: {(refusedBefore ? "refused, as it must be" : "FAIL  " + (before.Error ?? "it read it: " + before.Reply.Trim()))}");
+        if (!refusedBefore) return false;
+
+        TurnResult after = Launcher.RunTurn(p, effort, before.SessionId, dir, dir,
+            $"You have now been granted read access to {grant}. " + ask, Path.Combine(dir, "read-after"), Access.ForLaunch(reg, p, new List<string> { grant }, dir), show);
+        Console.WriteLine($"    resume with {grant} granted, and read it: {(Saw(after) ? "pass" : "FAIL  " + (after.Error ?? "it replied: " + after.Reply.Trim()))}");
+        return Saw(after);
+    }
+
+    private static string Squash(string text) => Regex.Replace(text, @"\s+", " ").Trim();
 
     // A launched tool can keep its start folder open for a moment after it exits (the Antigravity
     // CLI does), so the delete is retried for about five seconds before giving up. Returns false,
@@ -320,6 +406,10 @@ With no command, or with --peer, the program runs as the original claude-bridge 
             ? names.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(reg.EnabledPeer).ToList()
             : reg.EnabledPeers();
         if (launched.Count == 0) throw new BridgeError("A discussion needs at least one launched peer.");
+        // Checked before the thread exists, so that a refused grant opens nothing.
+        var (grants, grantNotes) = a.All("grant").Count > 0
+            ? PlanGrants(reg, launched.Select(p => p.Name.ToLowerInvariant()).ToList(), a.All("grant"), p => reg.Peer(p).Standing.Select(Access.Expand).ToList())
+            : (new List<(string Peer, string Path)>(), new List<string>());
 
         long id = Store.Use(db =>
         {
@@ -340,6 +430,8 @@ With no command, or with --peer, the program runs as the original claude-bridge 
                 if (brainstorm != null)
                     Db.Run(db, "INSERT INTO posts (thread_id, round, peer, kind, status, content, started_at, finished_at) VALUES (?, 0, ?, 'proposal', 'done', ?, ?, ?);",
                         new object?[] { newId, reg.SessionPeer.Name.ToLowerInvariant(), File.ReadAllText(draft), Db.Now(), Db.Now() });
+                foreach (var (peer, path) in grants)
+                    Db.Run(db, "INSERT OR IGNORE INTO grants (thread_id, peer, path, granted_at) VALUES (?, ?, ?, ?);", new object?[] { newId, peer, path, Db.Now() });
             });
             return newId;
         });
@@ -357,8 +449,83 @@ With no command, or with --peer, the program runs as the original claude-bridge 
         Console.WriteLine($"Peers: {Registry.Display(reg.SessionPeer.Name)} (this session), {string.Join(", ", launched.Select(p => Registry.Display(p.Name)))}");
         foreach (PeerDef p in launched.Where(p => p.PersonalAccount))
             Console.WriteLine($"Note: {Registry.Display(p.Name)} runs under a personal account. Check with {reg.Owner} before it is sent client or company work.");
+        foreach (string note in grantNotes) Console.WriteLine(note);
         Console.WriteLine($"To watch: claude-bridge watch --thread {id}");
         Console.WriteLine(Store.Use(db => Standing(db, id, reg)));
+    }
+
+    // Lets launched peers read more in one thread. Only peers whose tool confines their reading
+    // take grants; the others read every folder already, and are told apart in the output. A
+    // grant applies from the peer's next launch. Every path is checked for every peer before
+    // anything is recorded: one refusal grants nothing.
+    private static void Grant(Args a)
+    {
+        long id = a.Thread;
+        Registry reg = Registry.Load();
+        List<string> paths = a.All("path");
+        if (paths.Count == 0) throw new BridgeError("--path is required: the file or folder to grant.");
+        string granted = "";
+        Store.Use(db =>
+        {
+            ThreadRow t = Store.ReleaseIfRunnerDied(db, id);
+            if (t.Phase == "closed") throw new BridgeError($"Thread {id} is closed.");
+            List<string> inThread = Store.Peers(db, id).Where(p => p.Launched).Select(p => p.Name.ToLowerInvariant()).ToList();
+            List<string> names = a.Names("peer") ?? inThread;
+            foreach (string n in names.Where(n => !inThread.Contains(n)))
+                throw new BridgeError($"{Registry.Display(n)} is not one of the launched peers in thread {id} ({string.Join(", ", inThread.Select(Registry.Display))}).");
+
+            var (grants, notes) = PlanGrants(reg, names, paths, Runner.Covered(db, reg, t));
+            Store.Tx(db, () =>
+            {
+                foreach (var (peer, path) in grants)
+                    Db.Run(db, "INSERT OR IGNORE INTO grants (thread_id, peer, path, granted_at) VALUES (?, ?, ?, ?);", new object?[] { id, peer, path, Db.Now() });
+            });
+            foreach (string note in notes) Console.WriteLine(note);
+            foreach (var peer in grants.GroupBy(g => g.Peer))
+                Console.WriteLine($"Granted: {Registry.Display(peer.Key)} may read {string.Join(", ", peer.Select(g => g.Path))} in thread {id}, from its next launch.");
+            if (grants.Count > 0 && t.RunnerPid != null)
+                Console.WriteLine("A step is running now: the peers in it keep what they were launched with.");
+            granted = string.Join("; ", grants.Select(g => $"{Registry.Display(g.Peer)}: {g.Path}"));
+            Console.WriteLine("\n" + Standing(db, id, reg));
+            return 0;
+        });
+        if (granted.Length > 0) Events.Write(id, "", "bridge", "info", "Read access granted. " + granted);
+    }
+
+    // Which peer is given which folder. covered gives the folders a peer can read already, for
+    // which nothing is recorded. Throws, naming every refusal, if any path cannot be granted.
+    private static (List<(string Peer, string Path)> Grants, List<string> Notes) PlanGrants(Registry reg, List<string> names, List<string> paths, Func<string, List<string>> covered)
+    {
+        var grants = new List<(string Peer, string Path)>();
+        var notes = new List<string>();
+        var refusals = new List<string>();
+        List<PeerDef> defs = names.Select(reg.Peer).ToList();
+        List<string> wide = defs.Where(d => !Access.TakesGrants(d)).Select(d => Registry.Display(d.Name)).ToList();
+        if (wide.Count > 0)
+            notes.Add($"{string.Join(" and ", wide)} {(wide.Count == 1 ? "reads" : "read")} every folder already: {(wide.Count == 1 ? "its tool does" : "their tools do")} not confine reading, so a grant changes nothing for {(wide.Count == 1 ? "it" : "them")}.");
+        foreach (string path in paths)
+            foreach (PeerDef d in defs.Where(Access.TakesGrants))
+            {
+                string who = Registry.Display(d.Name);
+                try
+                {
+                    string folder = Access.Check(reg, d, path);
+                    if (covered(d.Name).Any(c => PathGuard.IsUnder(folder, c)))
+                        notes.Add($"{who} can read {folder} already.");
+                    else
+                    {
+                        if (File.Exists(path.Trim().Trim('"'))) notes.Add($"{path} is a file: {who} is given folders, so it may read the folder that holds it, {folder}.");
+                        if (!grants.Contains((d.Name.ToLowerInvariant(), folder))) grants.Add((d.Name.ToLowerInvariant(), folder));
+                    }
+                }
+                catch (BridgeError e)
+                {
+                    refusals.Add($"{who}: {e.Message}");
+                }
+            }
+        if (refusals.Count > 0)
+            throw new BridgeError("Nothing was granted.\n- " + string.Join("\n- ", refusals));
+        return (grants, notes);
     }
 
     // The step a thread is on, or was last on: proposals, a discussion round, or the check of a final proposal.
@@ -392,7 +559,24 @@ With no command, or with --peer, the program runs as the original claude-bridge 
         string failures = string.Join("; ", stepPosts.Where(p => p.Status != "done").Select(p => $"{Registry.Display(p.Peer)} {p.Status.Replace('_', ' ')}: {p.Error}"));
         const string retry = "Nothing was counted. Run start-round --retry to try those peers again, or stop the thread. If the reason is an expired sign-in, signing in is the owner's step.";
 
-        return t.Phase switch
+        // Access asked for in the step that ran last, which a held step always is.
+        List<PostRow> launchedPosts = Store.Posts(db, id).Where(p => launched.Contains(p.Peer)).ToList();
+        var (lastKind, lastRound) = launchedPosts.Count > 0 ? (launchedPosts[^1].Kind, launchedPosts[^1].Round) : (kind, round);
+        List<AccessRequest> requests = t.Phase == "closed" ? new List<AccessRequest>()
+            : Access.Requests(reg, launchedPosts.Where(p => p.Kind == lastKind && p.Round == lastRound), Runner.Covered(db, reg, t), Runner.Granted(db, t));
+        string label = Events.Label(lastKind, lastRound);
+        string main = t.Held ? Held(id, char.ToUpperInvariant(label[0]) + label[1..], requests) : Next();
+        // Requests in a step that was not held: none could be granted, or the step was released.
+        if (!t.Held && requests.Count > 0)
+            main += $"\nIn {label}, peers named what they could not read: "
+                + string.Join("; ", requests.Select(r => $"{Registry.Display(r.Peer)}: {r.Path} ("
+                    + (r.Grant != null ? $"can be granted for later steps: grant --thread {id} --path \"{r.Grant}\" --peer {r.Peer}" : r.Granted ? "granted since" : r.Note) + ")")) + ".";
+        List<GrantRow> grants = Store.Grants(db, id);
+        if (grants.Count > 0)
+            main += "\nRead grants in this thread: " + string.Join("; ", grants.GroupBy(g => g.Peer).Select(g => $"{Registry.Display(g.Key)}: {string.Join(", ", g.Select(x => x.Path))}")) + ".";
+        return main;
+
+        string Next() => t.Phase switch
         {
             "proposals" when stepPosts.Count > 0 => $"Collecting the proposals is incomplete ({failures}). {retry}",
             "proposals" => "Next: run start-round to collect the other peers' proposals.",
@@ -410,14 +594,35 @@ With no command, or with --peer, the program runs as the original claude-bridge 
         };
     }
 
+    // A complete step held back because a launched peer asked for read access the session peer
+    // can grant. Nothing in it is released to the thread folder or counted until the session peer
+    // runs those peers again with the access, or releases the step as it stands.
+    private static string Held(long id, string label, List<AccessRequest> requests)
+    {
+        var text = new StringBuilder($"{label} is complete but held back: nothing in it is released or counted yet, because a peer asked for read access.");
+        foreach (AccessRequest r in requests)
+            text.Append($" {Registry.Display(r.Peer)} asked to read {r.Path}: "
+                + (r.Grant != null ? $"to grant it, run grant --thread {id} --path \"{r.Grant}\" --peer {r.Peer}." : r.Granted ? "granted." : r.Note + "."));
+        List<string> rerun = requests.Where(r => r.Grant != null || r.Granted).Select(r => r.Peer).Distinct().ToList();
+        text.Append(rerun.Count == 0
+            ? $" Next: run start-round --thread {id} --release to count the step as it stands."
+            : $" Next: grant what you are willing to, then run start-round --thread {id} --rerun {string.Join(",", rerun)} to run {(rerun.Count == 1 ? "that peer's turn" : "those peers' turns")} again with the access; or run start-round --thread {id} --release to count the step as it stands.");
+        return text.ToString();
+    }
+
     // Starts the runner as a separate hidden process and records its id. Started through the
     // shell so that it does not inherit this command's output handles: with those inherited, the
     // tool that ran this command would wait for the runner to finish instead of returning at once.
-    private static void StartRunner(long thread, string kind, int round)
+    private static void StartRunner(long thread, string kind, int round, List<string>? rerun = null)
     {
         var start = new ProcessStartInfo { FileName = Environment.ProcessPath!, UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden };
         foreach (string arg in new[] { "run-round", "--thread", thread.ToString(), "--kind", kind, "--round", round.ToString(), "--home", Paths.Home })
             start.ArgumentList.Add(arg);
+        if (rerun != null)
+        {
+            start.ArgumentList.Add("--rerun");
+            start.ArgumentList.Add(string.Join(",", rerun));
+        }
         using Process runner = Process.Start(start)!;
         long pid = runner.Id;
         Store.Use(db =>
@@ -435,6 +640,8 @@ With no command, or with --peer, the program runs as the original claude-bridge 
         int round = 0;
         string? myPost = null;
         string myName = "";
+        List<string>? rerun = null;
+        string? released = null;
 
         Store.Use(db =>
         {
@@ -443,6 +650,27 @@ With no command, or with --peer, the program runs as the original claude-bridge 
             (kind, round) = CurrentStep(t);
             List<PeerRow> peers = Store.Peers(db, id);
             myName = peers.First(p => !p.Launched).Name;
+
+            // A step held for read access goes on only by running peers again or by releasing it.
+            if (t.Held)
+            {
+                if (a.Has("rerun") == a.Has("release") || a.Has("retry") || a.Has("post"))
+                    throw new BridgeError(Standing(db, id, reg));
+                if (a.Has("release"))
+                {
+                    Runner.Finish(db, reg, id, kind, round, holdFor: null);
+                    released = Standing(db, id, reg);
+                    return 0;
+                }
+                rerun = a.Names("rerun") ?? throw new BridgeError("--rerun needs the peers to run again, such as --rerun fable.");
+                List<string> launchedNames = peers.Where(p => p.Launched).Select(p => p.Name.ToLowerInvariant()).ToList();
+                foreach (string n in rerun.Where(n => !launchedNames.Contains(n)))
+                    throw new BridgeError($"{Registry.Display(n)} is not one of the launched peers in thread {id} ({string.Join(", ", launchedNames.Select(Registry.Display))}).");
+                Db.Run(db, "UPDATE threads SET held = 0 WHERE id = ?;", new object?[] { id });
+                return 0;
+            }
+            if (a.Has("rerun") || a.Has("release"))
+                throw new BridgeError("Nothing is held back for read access, so there is nothing to run again or release. " + Standing(db, id, reg));
 
             bool incomplete = t.Phase switch
             {
@@ -480,14 +708,21 @@ With no command, or with --peer, the program runs as the original claude-bridge 
             return 0;
         });
 
+        if (released != null)
+        {
+            Console.WriteLine($"Released: {Events.Label(kind, round)}, as it stood.\n\n{released}");
+            return;
+        }
         string label = Events.Label(kind, round);
         Directory.CreateDirectory(Paths.Step(id, kind, round));
-        Events.Write(id, label, "bridge", "begin", (a.Has("retry") ? "Again: " : "") + label);
+        Events.Write(id, label, "bridge", "begin",
+            rerun != null ? $"Again, for {string.Join(", ", rerun.Select(Registry.Display))}, with read access: {label}"
+            : (a.Has("retry") ? "Again: " : "") + label);
         // The post is in the database and goes to the watcher's feed. It is written into the thread
         // folder with the other peers' posts, when the round is complete.
         if (myPost != null) Events.Write(id, label, myName, "post", myPost);
-        StartRunner(id, kind, round);
-        Console.WriteLine($"Started: {label}. Run wait.");
+        StartRunner(id, kind, round, rerun);
+        Console.WriteLine($"Started: {label}{(rerun != null ? $", again for {string.Join(", ", rerun.Select(Registry.Display))}" : "")}. Run wait.");
     }
 
     private static int Wait(Args a)
@@ -552,6 +787,17 @@ With no command, or with --peer, the program runs as the original claude-bridge 
             Console.WriteLine($"Thread {t.Id}: {t.Title}");
             Console.WriteLine($"Phase: {t.Phase}. Started from: {(t.HasBrainstorm ? "independent proposals" : "a single draft")}. Rounds counted: {t.TalliedRound} of at most {t.MaxRounds}." + (t.Outcome != null ? $" Outcome: {t.Outcome}." : ""));
             Console.WriteLine("\n" + Ledger.Table(db, id, reg.Owner));
+            Console.WriteLine("\nRead access");
+            List<GrantRow> grants = Store.Grants(db, id);
+            foreach (PeerRow p in Store.Peers(db, id).Where(p => p.Launched))
+            {
+                PeerDef? def = reg.Peers.FirstOrDefault(d => d.Name.Equals(p.Name, StringComparison.OrdinalIgnoreCase));
+                string reads = def == null ? "(no longer in the registry)"
+                    : !Access.TakesGrants(def) ? "every folder: its tool does not confine reading"
+                    : "the thread's folders" + string.Concat(def.Standing.Select(s => $", {s} (standing)"))
+                      + string.Concat(grants.Where(g => g.Peer.Equals(p.Name, StringComparison.OrdinalIgnoreCase)).Select(g => $", {g.Path} (granted {g.GrantedAt})"));
+                Console.WriteLine($"  {Registry.Display(p.Name)}: {reads}");
+            }
             Console.WriteLine("\n" + Standing(db, id, reg));
             return 0;
         });

@@ -373,6 +373,108 @@ Check 'the tool''s own reason is reported and nothing is counted' ($out.Contains
 Bridge stop --thread $t | Out-Null
 Remove-Item env:CLAUDE_BRIDGE_TEST_SESSION, env:ANTHROPIC_BRIDGE_TEST
 
+# ---------------------------------------------------------------- 7. read grants
+
+$d = Scenario 'grants' '7. Read grants: what is refused, a step held for access, a rerun with the grant, a release'
+$files = Join-Path $root 'grant-files'   # outside the project folder, which the peers read anyway
+$grantable = Join-Path $files 'grantable'
+$standing = Join-Path $files 'standing'
+$outside = Join-Path $files 'outside'
+foreach ($dir in 'data', 'data2', 'data3', 'private', 'neon-no') { New-Item -ItemType Directory -Force (Join-Path $grantable $dir) | Out-Null }
+New-Item -ItemType Directory -Force $standing, $outside | Out-Null
+Put $grantable 'data\results.csv' "id,value`n1,2" | Out-Null
+Put $grantable 'data\.env' 'KEY=1' | Out-Null
+Put $grantable 'data2\x.txt' 'x' | Out-Null
+Put $grantable 'data3\y.txt' 'y' | Out-Null
+Put $outside 'notes.txt' 'outside' | Out-Null
+New-Item -ItemType Junction -Path (Join-Path $grantable 'escape') -Target $outside | Out-Null
+$j = { param($p) $p.Replace('\', '\\') }
+
+# The stand-in's arguments after its own are a launch's folders and settings file. Every one of
+# its own is given by name, so that PowerShell does not bind one of those to an unnamed parameter.
+$named = '"-ReplyFile", "{replyFile}", "-Session", "{sessionId}", "-Prompt", "{prompt}"'
+$fableG = $peer.Replace('NAME', 'fable').Replace('LETTER', 'F').Replace('FORMAT', 'claude-stream-json').Replace('"effort": "low",', ('"effort": "low", "clearEnv": ["CLAUDE", "ANTHROPIC"], "standing": ["' + (& $j $standing) + '"],')).Replace('"-ReplyFile", "{replyFile}", "-Prompt", "{prompt}"', $named).Replace('"-Prompt", "{prompt}"', '"-Prompt", "{prompt}", "--add-dir", "{readDir}", "{grants}", "--settings", "{settings}"')
+$neonG = $neon.Replace('"effort": "low",', ('"effort": "low", "settings": { "permissions": { "deny": ["write_file(*)", "command(*)"] } }, "deny": ["' + (& $j (Join-Path $grantable 'neon-no')) + '"],')).Replace('"-ReplyFile", "{replyFile}", "-Prompt", "{prompt}"', $named).Replace('"-Prompt", "{prompt}"', '"-Prompt", "{prompt}", "--settings", "{settings}"')
+$access = '"access": { "grantable": ["' + (& $j $grantable) + '"], "secrets": [".env", "*.pem", "' + (& $j (Join-Path $grantable 'private')) + '"] }'
+$registry = "{ `"owner`": `"Damian`", `"sessionPeer`": { `"name`": `"claude`", `"letter`": `"C`" }, $access, `"peers`": [`n$astra,`n$neonG,`n$fableG`n] }"
+
+Put $bridgeHome 'agents.json' $registry.Replace('"{grants}", "--settings"', '"--settings", "{grants}"') | Out-Null
+$out = Bridge peers
+Check '{grants} outside the value list of --add-dir is refused' ($exit -eq 1 -and $out.Contains('{grants} must come in the value list of --add-dir')) $out
+Put $bridgeHome 'agents.json' $registry | Out-Null
+$out = Bridge peers
+Check 'peers says who takes grants and who reads every folder' ($exit -eq 0 -and $out.Contains('reads: every folder') -and $out.Contains("and what it is granted from $grantable")) $out
+
+$draft = Put $d 'draft.md' '# Draft'
+$out = Bridge open --title 'Refused at open' --draft $draft --single-draft --project $d --grant $outside
+Check 'open with a grant outside the grantable folders is refused, and opens nothing' ($exit -eq 1 -and $out.Contains('Nothing was granted') -and -not $out.Contains('opened')) $out
+$out = Bridge open --title 'Grants' --draft $draft --single-draft --project $d --grant (Join-Path $grantable 'data\results.csv')
+$t = ThreadId $out
+Check 'open --grant grants the folder that holds a file, to the peer that takes grants only' ($out.Contains("Fable is given folders, so it may read the folder that holds it, $grantable\data") -and $out.Contains('Astra and Neon read every folder already') -and $out.Contains("Read grants in this thread: Fable: $grantable\data.")) $out
+
+foreach ($case in @(
+        @($outside, 'outside the folders that can be granted', 'a folder outside the grantable folders'),
+        @((Join-Path $grantable '..\outside'), 'outside the folders that can be granted', 'a .. path that leads outside'),
+        @((Join-Path $grantable 'escape'), 'outside the folders that can be granted', 'a junction that leads outside'),
+        @((Join-Path $grantable 'data\.env'), 'matches ".env" on the secrets list', 'a file whose name is on the secrets list'),
+        @((Join-Path $grantable 'private'), 'which is on the secrets list', 'a folder whose path is on the secrets list'),
+        @((Join-Path $grantable 'nothing'), 'there is no such file or folder', 'a path that does not exist'))) {
+    $out = Bridge grant --thread $t --path $case[0]
+    Check "grant refuses $($case[2])" ($exit -eq 1 -and $out.Contains('Nothing was granted') -and $out.Contains($case[1])) $out
+}
+$out = Bridge grant --thread $t --path (Join-Path $grantable 'data') --peer fable
+Check 'a folder granted already is said to be readable, and recorded once' ($out.Contains("Fable can read $grantable\data already") -and ($out -split [regex]::Escape("$grantable\data")).Count -eq 3) $out
+$out = Bridge grant --thread $t --path $grantable --peer astra
+Check 'a grant to a peer that reads every folder changes nothing, and says so' ($exit -eq 0 -and $out.Contains('Astra reads every folder already') -and -not $out.Contains('Granted:')) $out
+$status = Bridge status --thread $t
+Check 'status shows each peer''s read access, standing and granted' ($status.Contains("Fable: the thread's folders, $standing (standing), $grantable\data (granted") -and $status.Contains('Astra: every folder')) $status
+
+$fence = '```'
+Put $d 'astra.round1.md' (Post 'Fine.' @('A-1 [judgment]: Ship it')) | Out-Null
+Put $d 'neon.round1.md' ((Post 'The big file would not open.' @('N-1 [judgment]: Add a guide')) + "${fence}access`n$grantable\data3\huge.jsonl`n$fence`n") | Out-Null
+Put $d 'fable.round1.md' ((Post 'I could not read x.txt, so I abstain on the data for now.' @('F-1 [judgment]: Keep the draft short')) + "${fence}access`n$grantable\data2\x.txt - the input I need`n$fence`n") | Out-Null
+Put $d 'fable.round1.rerun.md' ((Post 'Having read x.txt, I add one point.' @('F-1 [judgment]: Keep the draft short', 'F-2 [fact]: x.txt holds one line; checked by reading data2\x.txt')) + "${fence}access`n$grantable\data2\x.txt`n$fence`n") | Out-Null
+Bridge start-round --thread $t | Out-Null
+$out = Bridge wait --thread $t
+Check 'a step in which a peer asks for access it can be granted is held back, uncounted' ($out.Contains('Round 1 is complete but held back') -and $out.Contains("run grant --thread $t --path ""$grantable\data2"" --peer fable") -and $out.Contains("--rerun fable")) $out
+Check 'a request from a peer that reads every folder is explained, not offered as a grant' $out.Contains("Neon asked to read $grantable\data3\huge.jsonl: Neon reads every folder already") $out
+Check 'nothing in a held step is released into the thread folder' (-not (Test-Path (InThread $t 'rounds\1\astra.post.md')) -and (Bridge status --thread $t).Contains('No points have been raised yet'))
+$out = Bridge start-round --thread $t
+Check 'a held step does not go on without --rerun or --release' ($exit -eq 1 -and $out.Contains('held back')) $out
+$out = Bridge grant --thread $t --path (Join-Path $grantable 'data2') --peer fable
+Check 'after the grant, the held step says it is granted' ($out.Contains("Fable asked to read $grantable\data2\x.txt: granted.") -and $out.Contains('--rerun fable')) $out
+Bridge start-round --thread $t --rerun fable | Out-Null
+$out = Bridge wait --thread $t
+Check 'the rerun replaces that peer''s post, and the round is then counted with everyone''s points' ($out.Contains('Round 1 of at most 4 is counted') -and $out.Contains('F-2 [fact]') -and $out.Contains('A-1 [judgment]') -and $out.Contains('N-1 [judgment]')) $out
+Check 'the replaced post is kept in the record, and the round is released together' ((Test-Path (InThread $t 'rounds\1\fable.before-rerun.post.md')) -and (Test-Path (InThread $t 'rounds\1\astra.post.md')) -and (Get-Content (InThread $t 'rounds\1\fable.post.md') -Raw).Contains('Having read x.txt'))
+$calls = Get-Content (Join-Path $d 'calls.fable.log')
+Check 'the rerun resumes the peer''s own conversation, and the others are not run again' (($calls -contains 'fable round1.rerun session=fake-fable') -and @(Get-Content (Join-Path $d 'calls.astra.log') | Where-Object { $_ -like 'astra round1*' }).Count -eq 1) ($calls -join "`n")
+$rerunPrompt = Get-Content (InThread $t 'rounds\1\fable.rerun.prompt.md') -Raw
+Check 'the rerun prompt names the new access and the unchanged instructions' ($rerunPrompt.Contains("- $grantable\data2") -and $rerunPrompt.Contains('was not released to the other peers') -and $rerunPrompt.Contains((InThread $t 'rounds\1\fable.prompt.md'))) $rerunPrompt
+$args1 = @(Get-Content (Join-Path $d 'args.fable.log'))
+Check 'the first launch gets the standing folder and the grant at open, and not the later grant' ($args1[0].Contains("|$standing|$grantable\data|--settings|") -and -not $args1[0].Contains('data2')) ($args1 -join "`n")
+Check 'the rerun gets the later grant too' ($args1[1].StartsWith('round1.rerun|') -and $args1[1].Contains("|$standing|$grantable\data|$grantable\data2|--settings|")) ($args1 -join "`n")
+$settings = Get-Content (InThread $t 'rounds\1\fable.rerun.settings.json') -Raw
+Check 'Fable''s settings refuse the secret names on its drive and the secret paths' ($settings.Contains('Read(//' + $d.Substring(0, 1).ToLower() + '/**/.env)') -and $settings.Contains('Read(//' + $d.Substring(0, 1).ToLower() + ($grantable.Substring(2) -replace '\\', '/') + '/private/**)')) $settings
+$settings = Get-Content (InThread $t 'rounds\1\neon.settings.json') -Raw
+Check 'Neon''s settings keep its own rules and add its deny list and the secret paths, but no name patterns' ($settings.Contains('write_file(*)') -and $settings.Contains((& $j "read_file($grantable\neon-no)")) -and $settings.Contains((& $j "read_file($grantable\private)")) -and -not $settings.Contains('.env')) $settings
+$rules = Bridge rules --thread $t
+Check 'the rules tell a peer to name what it could not read in an access block' ($rules.Contains('Name it in an access block') -and $rules.Contains("${fence}access")) $rules
+
+Put $d 'astra.round2.md' (Post 'Agreed.' @() @('F-1: accept - short is good', 'F-2: accept - I read it', 'N-1: accept - a guide helps')) | Out-Null
+Put $d 'neon.round2.md' (Post 'Agreed.' @() @('A-1: accept - fine', 'F-1: accept - short is good', 'F-2: accept - I read it')) | Out-Null
+Put $d 'fable.round2.md' ((Post 'Agreed.' @() @('A-1: accept - fine', 'N-1: accept - a guide helps')) + "${fence}access`n$grantable\data3`n$fence`n") | Out-Null
+$p = Put $d 'claude.round2.md' (Post 'Agreed.' @() @('A-1: accept - fine', 'F-1: accept - short', 'F-2: accept - one line', 'N-1: accept - yes'))
+$out = Bridge start-round --thread $t --rerun fable
+Check '--rerun is refused when nothing is held' ($exit -eq 1 -and $out.Contains('Nothing is held back')) $out
+Bridge start-round --thread $t --post $p | Out-Null
+$out = Bridge wait --thread $t
+Check 'a new request holds the next round too' $out.Contains('Round 2 is complete but held back') $out
+$out = Bridge start-round --thread $t --release
+Check '--release counts the held round as it stands, and keeps the request on view' ($out.Contains('Released: round 2') -and $out.Contains('The discussion is over after round 2') -and $out.Contains("can be granted for later steps: grant --thread $t --path ""$grantable\data3""")) $out
+Check 'the released round is in the thread folder' (Test-Path (InThread $t 'rounds\2\fable.post.md'))
+Bridge stop --thread $t | Out-Null
+
 # ---------------------------------------------------------------- done
 
 Write-Host ''

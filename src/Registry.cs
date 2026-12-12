@@ -30,6 +30,41 @@ internal sealed class PeerDef
     // DisabledReason says why, for the person reading `peers` or the refusal.
     public bool Enabled { get; set; } = true;
     public string DisabledReason { get; set; } = "";
+
+    // Read access, for a peer whose tool confines reading to named folders (its arguments hold
+    // {grants}). Standing: folders it reads in every thread. Grantable: the folders it may be
+    // granted, when narrower than the registry's own list (null = that list).
+    public string[] Standing { get; set; } = Array.Empty<string>();
+    public string[]? Grantable { get; set; }
+    // Folders or files this peer is refused on every launch, on top of the secrets list, for a
+    // tool that can refuse reads ({settings} in its arguments).
+    public string[] Deny { get; set; } = Array.Empty<string>();
+    // The settings this peer's tool is launched with when its arguments hold {settings}. The
+    // bridge adds the deny rules to them and writes the result to a file for each launch.
+    public JsonElement? Settings { get; set; }
+}
+
+// Which folders the session peer may open to a launched peer, and what is never opened.
+internal sealed class AccessDef
+{
+    // The folders the session peer may grant, as it may read them itself. A grant is a folder or
+    // file inside one of these.
+    public List<string> Grantable { get; set; } = new();
+    // Never granted, and refused to the peers wherever their tool can refuse reads. An entry with
+    // no folder in it is a name, matched against every part of a path (* stands for any text):
+    // ".env" refuses every .env file and everything in a folder named .env. An entry with a folder
+    // in it is a path (%NAME% variables are expanded). Null = the bridge's own list.
+    public List<string>? Secrets { get; set; }
+
+    public static readonly string[] DefaultSecrets =
+    {
+        ".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "id_rsa*", "id_ed25519*", "id_ecdsa*", "*.kdbx",
+        "credentials*.json", ".git-credentials", ".netrc", ".npmrc", ".pypirc", "settings.local.json",
+        ".ssh", ".aws", ".azure", ".gnupg",
+        @"%USERPROFILE%\.claude\.credentials.json", @"%USERPROFILE%\.codex\auth.json", @"%USERPROFILE%\.gemini",
+    };
+
+    public IReadOnlyList<string> SecretList => Secrets ?? (IReadOnlyList<string>)DefaultSecrets;
 }
 
 internal sealed class SessionPeerDef
@@ -48,6 +83,7 @@ internal sealed class Registry
     public string Owner { get; set; } = "";                         // the person the discussion is for
     public SessionPeerDef SessionPeer { get; set; } = new();        // the peer that takes part from the owner's own session
     public List<PeerDef> Peers { get; set; } = new();
+    public AccessDef Access { get; set; } = new();                  // read grants
 
     public static Registry Load()
     {
@@ -81,6 +117,11 @@ internal sealed class Registry
             if (!Formats.Contains(p.Format)) problems.Add($"{who}: format must be one of {string.Join(", ", Formats)}");
             if (p.Exe.Length == 0) problems.Add($"{who}: exe is missing");
             if (p.FirstArgs.Length == 0 || p.ResumeArgs.Length == 0) problems.Add($"{who}: firstArgs and resumeArgs are both needed");
+            foreach (string[] args in new[] { p.FirstArgs, p.ResumeArgs })
+                if (GrantsProblem(args) is string why) problems.Add($"{who}: {why}");
+            if (p.Standing.Length > 0 && !ClaudeBridge.Access.TakesGrants(p)) problems.Add($"{who}: \"standing\" folders need {{grants}} in its arguments");
+            if (p.Settings is { ValueKind: not JsonValueKind.Object }) problems.Add($"{who}: \"settings\" must be a JSON object");
+            if (p.Deny.Length > 0 && !p.FirstArgs.Concat(p.ResumeArgs).Any(a => a.Contains("{settings}"))) problems.Add($"{who}: \"deny\" needs {{settings}} in its arguments");
         }
         var letters = reg.Peers.Select(p => p.Letter).Append(reg.SessionPeer.Letter).Select(l => l.ToUpperInvariant()).ToList();
         if (letters.Distinct().Count() != letters.Count) problems.Add("two peers share a letter");
@@ -89,6 +130,23 @@ internal sealed class Registry
         if (problems.Count > 0)
             throw new BridgeError($"{Paths.Registry} has problems: " + string.Join("; ", problems) + ".");
         return reg;
+    }
+
+    // {grants} becomes one argument per folder, so it has to sit in the value list of a flag that
+    // takes several (Claude Code's --add-dir), with the next flag after it. A value that is not
+    // a flag, put after it, would be read as one more folder.
+    private static string? GrantsProblem(string[] args)
+    {
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i].Contains("{grants}") && args[i] != "{grants}") return "{grants} must be an argument by itself";
+            if (args[i] != "{grants}") continue;
+            int j = i - 1;
+            while (j >= 0 && !args[j].StartsWith('-')) j--;
+            if (j < 0 || args[j] != "--add-dir") return "{grants} must come in the value list of --add-dir";
+            if (i + 1 < args.Length && !args[i + 1].StartsWith('-')) return "{grants} must be followed by another flag, or end the arguments";
+        }
+        return null;
     }
 
     // Peer names are stored in lower case and shown with a capital: astra, Astra.

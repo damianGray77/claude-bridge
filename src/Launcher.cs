@@ -66,13 +66,18 @@ internal static class Launcher
     // emit receives (kind, text) for each thing the tool reports while it works.
     // readDir is the folder the prompt points into (the thread's folder). A tool that confines its
     // file reads to named folders is given it as {readDir}, alongside {startDir}.
-    public static TurnResult RunTurn(PeerDef def, string effort, string? sessionId, string startDir, string readDir, string prompt, string fileBase, Action<string, string> emit)
+    // access is what else the launch may read: {grants} becomes one argument per folder (the
+    // standing folders and the thread's grants), and {settings} the path of a settings file,
+    // fileBase.settings.json, written for this launch with the peer's deny rules in it.
+    public static TurnResult RunTurn(PeerDef def, string effort, string? sessionId, string startDir, string readDir, string prompt, string fileBase, LaunchAccess access, Action<string, string> emit)
     {
         var result = new TurnResult();
         string exe = Environment.ExpandEnvironmentVariables(def.Exe);
         string replyFile = fileBase + ".reply.txt";
         File.Delete(replyFile);   // a reply left by an earlier attempt must not be read as this turn's
         int timeoutSeconds = def.TimeoutMinutes * 60;
+        string settingsFile = fileBase + ".settings.json";
+        if (access.Settings != null) File.WriteAllText(settingsFile, access.Settings, new UTF8Encoding(false));
 
         var psi = new ProcessStartInfo
         {
@@ -88,7 +93,14 @@ internal static class Launcher
         };
         // Each argument is passed as its own item, so nothing here needs quoting or escaping.
         foreach (string arg in sessionId == null ? def.FirstArgs : def.ResumeArgs)
+        {
+            if (arg == "{grants}")
+            {
+                foreach (string dir in access.Dirs) psi.ArgumentList.Add(dir);
+                continue;
+            }
             psi.ArgumentList.Add(arg
+                .Replace("{settings}", settingsFile)
                 .Replace("{effort}", effort)
                 .Replace("{instructions}", def.Instructions)
                 .Replace("{startDir}", startDir)
@@ -98,6 +110,7 @@ internal static class Launcher
                 .Replace("{timeoutSeconds}", timeoutSeconds.ToString())
                 .Replace("{home}", Paths.Home)
                 .Replace("{prompt}", prompt));
+        }
         foreach (string name in psi.Environment.Keys.Where(k => def.ClearEnv.Any(prefix => k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))).ToList())
             psi.Environment.Remove(name);
         foreach (var pair in def.Env) psi.Environment[pair.Key] = pair.Value;

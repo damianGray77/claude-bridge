@@ -139,6 +139,14 @@ internal static class Ledger
         return (verdict.Groups[1].Value.ToLowerInvariant(), detail.Success ? detail.Groups[1].Value.Trim() : "");
     }
 
+    // The files and folders a peer could not read, from the optional ```access block: one path per
+    // line. Quotes and a trailing note after " - " are dropped.
+    public static List<string> ReadAccess(string content)
+        => Lines(Block(content, "access"))
+            .Select(l => Regex.Replace(l, @"\s+[-–—]\s.*$", "").Trim().Trim('"', '\'', '`').Trim())
+            .Where(l => l.Length > 2 && (l[1] == ':' || l.StartsWith(@"\\", StringComparison.Ordinal)))
+            .ToList();
+
     // Counts a finished round: records every peer's new points and votes, settles what the votes
     // settle, and decides whether the discussion is over. Called once per round, and only when
     // every peer's post for the round is in: a round with a peer missing settles nothing.
